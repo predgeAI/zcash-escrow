@@ -249,6 +249,35 @@ The run was resumed once on the same funded escrow after a fix to the last stage
 always adds a zero-value change output). Stage 1 and the diverted PCZT
 are test fixtures (`testnet-stage-change`, `testnet-stage-diverted`) for the Rust and npm tests.
 
+## CrowdStore mode (marketplace-held keys, PriceLock via an exchange)
+
+Built from the two reasons CrowdStore gave for not adopting marketplace mode: PriceLock is a
+real conversion to fiat at an exchange (no reserve), and there must be no outside co-signer or
+arbiter. Details and the trust analysis: [`docs/crowdstore-mode.md`](docs/crowdstore-mode.md).
+
+- **Who holds shares:** all three are the marketplace's: its PSP, its rules engine and an offline
+  recovery key. Predge holds no key; an optional auditor checks the log against the chain with the
+  escrow's viewing key and signs a receipt.
+- **PriceLock:** a `convert_to_fiat` stage may pay only the exchange deposit address in the terms.
+  The PSP signs the conversion record. A payout or refund pays exactly the ZEC the exchange sends
+  back for the shares' fiat value, within a tolerance of a signed quote.
+- **Disputes:** `crowdstore-rules/1` over the delivery proof and a signed reputation snapshot;
+  the rules key cannot sign a different outcome.
+- **Not a custody change for the buyer:** the marketplace can move the escrow with its own keys,
+  and funds at the exchange are outside the escrow.
+
+**Public testnet, 25.11.2026 (paths CSA, CSB; exchange simulated by a testnet wallet):**
+
+| Order | Fund | Convert to exchange | Exchange return | Payout / refund |
+|---|---|---|---|---|
+| CSA-mwvwe9sy (normal, ZEC +5% at payout) | `28817582ffc594d970c5bac6fad34c39cf6d43354d413a08eb0fa29827d198fa` (4663436) | `c79a28b3eb1e09dae5548db2c3e48773f1725bb8f569078019eace85032a9ea3` (4663446) | `ef7897727e20653d662cc98b7d1ae63ae0fec24f88d944416030e21c1485a1b9` (4663456) | `9a65465383b887c45bf59f0d2be1ce2932eee2920f90abdef3e8cb7aec38c1a7` (4663466): seller 4,523,808, reward 190,476, fee 47,620, ops 5,000 |
+| CSB-mwvwv2me (rules-decided refund R4, ZEC −5%) | `a3edf3a6890568fd4d20283f1ee9f22ed81f7310dd884c1649fb5fe85c746b11` (4663468) | `b964e6f1c1d12d494fe3d57971bbedb6191c3147f4c0fa6eae3e622d4c7b6177` (4663478) | `078b06cffca4316f7e47d74b24451bd1dcea7eccba9b16ac81e496a292309a0d` (4663488) | `17ee0dab6c609f77490f294ece66198f7cc0d7a7fb880e7eba7521475b102549` (4663499): buyer 5,263,157 (full $20.00, fee included), ops 15,000 |
+
+Refused without a transaction: a conversion PCZT sent to a CrowdStore address instead of the
+exchange (the rules engine refuses to co-sign), a short-changing return, a payout to another
+address, a replay, a PSP-signed reputation snapshot, and a rules-key decision that contradicts
+the rules.
+
 ## Answers to the committee's FROST questions
 
 These are the problems raised when earlier FROST grants were reviewed (20 Jul minutes):
