@@ -9,6 +9,7 @@ import {
 import { verdictPayments, verifyCanonical, verifyVerdict, type SignedVerdict } from "./verdict.ts";
 import { marketplaceScenario } from "./marketplace.ts";
 import { orderPayScenario } from "./orderpay.ts";
+import { crowdstoreScenario } from "./crowdstore-run.ts";
 import type { SignedStage } from "./deal.ts";
 import { MAINNET, NETWORK, TESTNET, say } from "./tools.ts";
 
@@ -120,6 +121,13 @@ export async function testnet(paths: string[]) {
         seller, priceMicros: Number(process.env.ORDERPAY_PRICE_MICROS ?? 4_000_000_000),
         amountCents: Number(process.env.ORDERPAY_USD_CENTS ?? 20_000), resume: process.env.ZESCROW_RESUME,
       });
+    } else if (path === "CSA" || path === "CSB") {
+      // CrowdStore mode: all key shares CrowdStore's, PriceLock via a (simulated) exchange, disputes
+      // decided by rules over reputation. A is the normal path, B a rules-decided refund. Testnet only.
+      if (MAINNET) throw new Error("path CS runs on testnet only");
+      await crowdstoreScenario(path === "CSA" ? "A" : "B", {
+        amountCents: Number(process.env.CROWDSTORE_USD_CENTS ?? 2_000), resume: process.env.ZESCROW_RESUME,
+      });
     } else if (path === "C") {
       const data = Buffer.from("weather-dataset.csv " + run);
       const c = createJob(`C-${run}`, { name: "Weather dataset", bytes: data, price_zat: Math.round(0.05 * k * ZEC) });
@@ -176,7 +184,7 @@ async function main() {
       for (const j of listJobs()) console.log(`${j.id}\t${j.state}\t${j.escrow_address.slice(0, 24)}…\t${j.payout_txid ?? ""}`);
       return;
     default:
-      console.log("usage: zescrow demo | testnet [B A C AF M OPA OPB] | release <job> | enforce <job> | setup | status | verify <verdict.json> [arbiter_pubkey_hex]");
+      console.log("usage: zescrow demo | testnet [B A C AF M OPA OPB CSA CSB] | release <job> | enforce <job> | setup | status | verify <verdict.json> [arbiter_pubkey_hex]");
   }
 }
 

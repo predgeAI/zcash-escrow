@@ -29,11 +29,13 @@ const COMPOSE = join(ROOT, "chain/compose.yaml");
 // fee (5,000 zat x max(2, actions)).
 
 // Share holders. P2P escrows: buyer, seller, arbiter. Marketplace mode (marketplace.ts): the
-// marketplace operator, the policy co-signer and the arbiter.
-export type Party = "buyer" | "seller" | "arbiter" | "operator" | "policy";
+// marketplace operator, the policy co-signer and the arbiter. CrowdStore mode (crowdstore-run.ts):
+// CrowdStore's PSP, CrowdStore's rules engine and CrowdStore's offline recovery key.
+export type Party = "buyer" | "seller" | "arbiter" | "operator" | "policy" | "psp" | "rules" | "recovery";
 // "marketplace" (fee address) and "reserve" (PriceLock reserve) only hold wallets to receive
 // (and, for the reserve, to pay top-ups) in demo/testnet runs; they never hold a FROST share.
-export type WalletParty = "buyer" | "seller" | "marketplace" | "reserve";
+// "exchange" (a testnet stand-in for the exchange in CrowdStore mode) and "ops" likewise.
+export type WalletParty = "buyer" | "seller" | "marketplace" | "reserve" | "exchange" | "ops";
 export const partyDir = (p: Party | WalletParty) => join(STATE, "parties", p);
 export const walletDir = (p: WalletParty) => (TESTNET && p === "buyer" ? TESTNET_BUYER : join(partyDir(p), "wallet"));
 export const ageFile = (p: WalletParty) => (TESTNET && p === "buyer" ? join(TESTNET_BUYER, "identity.age") : join(partyDir(p), "wallet.age"));
@@ -112,7 +114,7 @@ export function partyAddress(p: WalletParty): string {
 }
 
 /** A wallet for a party that only receives here (marketplace fee, reserve), in demo and testnet runs. */
-export function ensureWallet(p: "marketplace" | "reserve"): string {
+export function ensureWallet(p: "marketplace" | "reserve" | "exchange" | "ops"): string {
   const w = walletDir(p);
   if (!existsSync(join(w, "keys.toml"))) {
     mkdirSync(partyDir(p), { recursive: true });

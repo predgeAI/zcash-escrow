@@ -4,6 +4,20 @@
 
 ### Added
 
+- CrowdStore mode (`docs/crowdstore-mode.md`, `app/src/crowdstore.ts`, `app/src/crowdstore-run.ts`,
+  testnet paths `CSA` / `CSB`). All three FROST shares belong to the marketplace: PSP (proposes
+  stages), rules engine (re-derives every stage from the signed log and co-signs only that) and an
+  offline recovery key. There is no outside co-signer or arbiter. PriceLock is a real conversion: a
+  `convert_to_fiat` stage may pay only the exchange deposit address in the terms. The PSP signs
+  the conversion record, and a payout or refund pays exactly the ZEC the exchange returns for the
+  shares' fiat value, within a tolerance of a signed quote. There is no reserve. Disputes are
+  decided by `decideDispute` (`crowdstore-rules/1`) over the delivery proof and a reputation
+  snapshot signed by the reputation key, with outcomes release, refund or hold. A rules-key
+  decision that differs from the rules is refused. An optional auditor with no key share replays
+  the log, checks the txids against the escrow's viewing key and signs a receipt (`auditOrder`).
+  The docs state what this does not give the buyer: CrowdStore can still move the escrow on its
+  own, and funds at the exchange are not constrained.
+
 - Marketplace mode (`docs/marketplace-mode.md`). A deal with fiat-denominated terms (USD cents,
   split 9500/400/100 bps by default) is paid out in stages from one 2-of-3 FROST escrow held by
   the marketplace operator, a policy co-signer and an independent arbiter. Each stage spends the
