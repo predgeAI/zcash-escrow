@@ -74,8 +74,9 @@ Default group: **2-of-3**. Each share holder runs its own copy of the state mach
 - **Any two can move everything.** This is the assumption of any 2-of-3. Per-deal keys limit the
   damage to one deal.
 - **Key generation is still a trusted dealer** in this demo (`zescrow-frost keygen --parties
-  operator,policy,arbiter`). The dealer sees every share before it deletes its copy. Milestone 1
-  replaces this with ZF FROST DKG.
+  operator,policy,arbiter`). The dealer sees every share before it deletes its copy. Milestone
+  orders on three machines (`zescrow order ...`, see the README) use ZF FROST DKG instead
+  (`zescrow-frost dkg-start / dkg-round2 / dkg-finish`), so no machine ever holds two shares.
 - **The quote signer** is trusted for the price, within the tolerance. Each signer can pass its
   own reference price (`reference_price_micros`). A quote more than `price_tolerance_bps` (default
   100 bps) away from that price is then refused, so a compromised quote key cannot move amounts

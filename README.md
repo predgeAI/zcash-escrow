@@ -249,6 +249,52 @@ The run was resumed once on the same funded escrow after a fix to the last stage
 always adds a zero-value change output). Stage 1 and the diverted PCZT
 are test fixtures (`testnet-stage-change`, `testnet-stage-diverted`) for the Rust and npm tests.
 
+## Milestone orders on three machines (`zescrow order`, path OP3)
+
+The milestone order (25% on preview, 75% on acceptance, dispute refund; `app/src/milestones.ts`)
+for a real operator who runs their own machine and works in writing. Each party runs only its own
+steps in its own directory; everything exchanged is a public file.
+
+- **Keys:** ZF FROST DKG per order (`zescrow-frost dkg-start`, `dkg-round2`, `dkg-finish`). Each
+  party creates its own share; round-2 packages are age-encrypted to the addressee's X25519 key and
+  checked against the sender's commitment; the three parties compare the printed group key and
+  transcript hash. No machine ever holds two shares.
+- **Before funding:** `zescrow order show --order order.json --group group.json` replays the order,
+  checks the $200 cap and runs `zescrow-frost escrow-check` (the escrow UFVK carries the group key
+  and the escrow address belongs to that UFVK).
+- **Events:** the operator signs `preview_delivered`, `accepted` and `dispute_opened` with its own
+  Ed25519 key (`order event-key`, `order event`); the evidence stays with the operator, only its
+  SHA-256 is recorded. The policy co-signer records the deposit and issues stage instructions
+  (`policy_pubkey` in the terms); the arbiter decides disputes and may record `dispute_opened`.
+- **Signing:** file rounds. Each signer keeps a pool of commitments (`order commit`); the
+  coordinator builds the PCZT and one signing package per spend (`order build`, `order package`);
+  each signer re-derives the stage from its own copy of the order, checks the PCZT with
+  `zescrow-frost sign-pczt` and returns a signature share (`order sign`); the coordinator
+  aggregates, broadcasts and records the stage (`order finish`). A PCZT expires about 40 blocks
+  after it is built, so the second signer has about 30 minutes.
+- **Refund without the operator:** when the operator is the seller and does not act, the arbiter
+  records the client's dispute, decides it, and arbiter + policy co-signer sign the refund.
+- **Mainnet:** the `order` commands run on mainnet with `ZESCROW_NETWORK=main` and
+  `--allow-mainnet` (not run on mainnet yet). The single-machine test paths OPA/OPB stay testnet only.
+
+`scripts/op-three-parties.sh A|B` runs it on testnet with the three parties in three directories.
+
+**Public testnet, 1.12.2026** ($200 at a test price of $4,000/ZEC, deposit 5,030,000 zat each;
+logs `testnet-run-OP3A.log`, `testnet-run-OP3B.log`; each run was resumed once after fixing the
+script and the dummy-spend alpha, on the same funded escrow):
+
+| Order | Step | Signers | Tx (height) | Outputs |
+|---|---|---|---|---|
+| OP3A-079817 | fund | client | `1d58d8be6cdcb174c26aba1f1435d17d40845e7f9acb9d8f0f729f3eedb53de7` (4682748) | escrow 5,030,000 |
+| OP3A-079817 | preview 25% | operator + policy | `8797a469fdf78f9bf886eb3042a53787d340086dd58df73cf2ed8a85abd46689` (4682767) | seller 1,250,000, change 3,770,000, fee 10,000 |
+| OP3A-079817 | acceptance 75% | operator + policy | `3ea2e3525789387e89a31ea3485538e67e36f4adf5ded999933f5bf2a48e5f8c` (4682774) | seller 3,750,000, reserve 5,000, fee 15,000; escrow empty |
+| OP3B-079866 | fund | client | `8f0c48864d72b56cb8cfdbf22ecaddafd9307b42757f1b115688df61e0bd349b` (4682750) | escrow 5,030,000 |
+| OP3B-079866 | preview 25% | operator + policy | `ca17115f8ec26e0e8960875ff1bab04a725528c8bf7253c7badd04db4d1d59b3` (4682767) | seller 1,250,000, change 3,770,000, fee 10,000 |
+| OP3B-079866 | arbiter records the dispute and decides `refund_buyer`; then an acceptance payout to the seller is tried | arbiter (events) | (no tx) | refused: "the arbiter decided a refund: only the refund stage may run" |
+| OP3B-079866 | refund of the unpaid 75% | **arbiter + policy** (no operator) | `3f03fd1876f9aaebb13f2ddc6aeb93167cbdccf671f7f89571742afc04cbdd2f` (4682774) | client 3,750,000, reserve 5,000, fee 15,000; escrow empty |
+
+In both runs a second signature on an already signed stage was refused ("replay refused").
+
 ## CrowdStore mode (marketplace-held keys, PriceLock via an exchange)
 
 Built from the two reasons CrowdStore gave for not adopting marketplace mode: PriceLock is a

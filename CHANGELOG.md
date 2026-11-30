@@ -4,6 +4,23 @@
 
 ### Added
 
+- Milestone orders on three machines (`zescrow order ...`, `app/src/order-files.ts`,
+  `scripts/op-three-parties.sh`). Each party (operator, policy co-signer, arbiter) runs only its
+  own steps in its own directory and exchanges public files: DKG files, events, stage
+  instructions, PCZTs, commitments, signing packages and signature shares. The operator signs
+  its own events with its own Ed25519 key (`order event-key`, `order event`) and co-signs payouts
+  it re-derived and re-checked itself (`order commit`, `order sign`). Orders are created from an
+  agreed config: seller, client refund and reserve addresses come from it, not from test
+  wallets. Commands that touch mainnet need `--allow-mainnet`.
+- `zescrow-frost dkg-start / dkg-round2 / dkg-finish`: ZF FROST DKG over files. Round-2 packages
+  are age-encrypted to each addressee's X25519 key; all parties compare a transcript hash.
+- `zescrow-frost escrow-check`: the escrow UFVK carries the group key and the escrow address is
+  one of its addresses, checked before funding.
+- Milestone orders: `$200` default cap in `validateOrderTerms` (`--max-order-usd`); optional
+  `policy_pubkey` in the terms (the policy co-signer may record `funded` and issue stages); the
+  arbiter may record `dispute_opened`, so a refund runs with arbiter + policy when the operator is
+  the seller.
+
 - CrowdStore mode (`docs/crowdstore-mode.md`, `app/src/crowdstore.ts`, `app/src/crowdstore-run.ts`,
   testnet paths `CSA` / `CSB`). All three FROST shares belong to the marketplace: PSP (proposes
   stages), rules engine (re-derives every stage from the signed log and co-signs only that) and an

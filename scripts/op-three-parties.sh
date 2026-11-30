@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Milestone order with three parties in three separate directories, on the public testnet:
+# operator, policy co-signer (Predge, coordinator) and arbiter. Each directory stands for one
+# machine; `send` copies a public file from one to another, the way it would go by chat or email.
+# No directory ever holds another party's FROST share or event key.
+#
+#   scripts/op-three-parties.sh A   preview 25% (operator + policy), acceptance 75% (operator + policy)
+#   scripts/op-three-parties.sh B   preview 25% (operator + policy), then the operator (the seller)
+#                                   goes silent: the arbiter records the client's dispute, decides a
+#                                   refund, and arbiter + policy sign the refund of the unpaid 75%
+#
+# Needs: ZESCROW_NETWORK=test, the funded testnet buyer wallet (.testnet-buyer, plays the client),
+# the seller and reserve testnet wallets in .state-testnet (their addresses go into the order config).
+set -euo pipefail
+KIND=${1:?A or B}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+export ZESCROW_NETWORK=test
+ZF=$ROOT/crates/zescrow-frost/target/release/zescrow-frost
+DT=${ZCASH_DEVTOOL:-$ROOT/../predge-zcash-escrow-deps/zcash-devtool/target/release/zcash-devtool}
+ORDER=${ORDER_ID:-OP3$KIND-$(date +%s)}
+RUN=${RUN_DIR:-$ROOT/.state-testnet/op3/$ORDER}
+PRICE=${PRICE_USD:-4000}
+OP=$RUN/operator; PO=$RUN/policy; AR=$RUN/arbiter; OD=$PO/order
+mkdir -p "$OP" "$PO" "$AR"
+
+z() { (cd "$ROOT/app" && npx tsx src/cli.ts "$@"); }
+send() { local to=$1; shift; cp "$@" "$to/"; echo "  [chat] -> $(basename "$to"): $(for f in "$@"; do basename "$f"; done | tr '\n' ' ')"; }
+step() { echo; echo "== $*"; }
+addr() { "$DT" wallet -w "$1" list-addresses --receiver orchard | grep -o 'Receiver(orchard): [^ ]*' | head -1 | awk '{print $2}'; }
+
+# One payout. $1 stage kind, $2 the second signer (operator or arbiter) and its directory.
+payout() {
+  local kind=$1 who=$2 wd=$3
+  step "stage $kind: policy issues, builds, commits, packages, signs; $who checks and signs on its machine"
+  z order stage --dir "$OD" --key "$PO/policy-ed25519.pem" --stage "$kind" --quote-key "$PO/quote-ed25519.pem" --price-usd "$PRICE"
+  local sf; sf=$(ls -t "$OD"/stage-*-"$kind".json | head -1)
+  local n; n=$(jq -r .instruction.seq "$sf")
+  z order build --dir "$OD" --stage "$sf"
+  local pczt=$OD/stage-$n.proven.pczt
+  z order commit --key "$PO/policy.key.json" --dir "$PO" --count 1
+  local theirs; theirs=$(ls "$PO"/$who-*.commit.json | head -1)
+  local ours; ours=$(ls -t "$PO"/policy-*.commit.json | head -1)
+  z order package --dir "$OD" --stage "$sf" --pczt "$pczt" --commits "$theirs" "$ours"
+  z order sign --order "$OD/order.json" --stage "$sf" --pczt "$pczt" --key "$PO/policy.key.json" --packages "$OD/package-$n-0.json" --dir "$PO" --coordinator
+  send "$wd" "$OD/order.json" "$sf" "$pczt" "$OD/package-$n-0.json"
+  z order sign --order "$wd/order.json" --stage "$wd/$(basename "$sf")" --pczt "$wd/$(basename "$pczt")" --key "$wd/$who.key.json" --packages "$wd/package-$n-0.json" --dir "$wd"
+  echo "  try: $who signs the same stage a second time"
+  if z order sign --order "$wd/order.json" --stage "$wd/$(basename "$sf")" --pczt "$wd/$(basename "$pczt")" --key "$wd/$who.key.json" --packages "$wd/package-$n-0.json" --dir "$wd" 2>&1 | tail -1; then :; fi
+  send "$PO" "$wd/$who-$n-0.sigshare.json"
+  z order finish --dir "$OD" --stage "$sf" --pczt "$pczt" --shares "$PO/policy-$n-0.sigshare.json" "$PO/$who-$n-0.sigshare.json"
+  send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
+}
+
+# FROM=payouts resumes an existing run (RUN_DIR, ORDER_ID) after the preview event was recorded.
+if [ "${FROM:-}" != payouts ]; then
+step "$ORDER: event keys (each party on its own machine; only the public keys travel)"
+OPK=$(z order event-key --out "$OP/operator-ed25519.pem")
+ARK=$(z order event-key --out "$AR/arbiter-ed25519.pem")
+z order event-key --out "$PO/policy-ed25519.pem" >/dev/null
+z order event-key --out "$PO/quote-ed25519.pem" >/dev/null
+echo "  operator $OPK, arbiter $ARK"
+
+step "DKG: every party creates its own share; round-2 files are encrypted to their addressee"
+for p in operator policy arbiter; do
+  d=$RUN/$p
+  "$ZF" dkg-start --order "$ORDER" --party $p --state "$d/dkg-state.json" --out "$d/$p.dkg1.json"
+done
+send "$OP" "$PO/policy.dkg1.json" "$AR/arbiter.dkg1.json"
+send "$PO" "$OP/operator.dkg1.json" "$AR/arbiter.dkg1.json"
+send "$AR" "$OP/operator.dkg1.json" "$PO/policy.dkg1.json"
+"$ZF" dkg-round2 --state "$OP/dkg-state.json" --round1 "$OP/policy.dkg1.json" "$OP/arbiter.dkg1.json" --out-dir "$OP/out"
+"$ZF" dkg-round2 --state "$PO/dkg-state.json" --round1 "$PO/operator.dkg1.json" "$PO/arbiter.dkg1.json" --out-dir "$PO/out"
+"$ZF" dkg-round2 --state "$AR/dkg-state.json" --round1 "$AR/operator.dkg1.json" "$AR/policy.dkg1.json" --out-dir "$AR/out"
+send "$OP" "$PO/out/policy-to-operator.dkg2.json" "$AR/out/arbiter-to-operator.dkg2.json"
+send "$PO" "$OP/out/operator-to-policy.dkg2.json" "$AR/out/arbiter-to-policy.dkg2.json"
+send "$AR" "$OP/out/operator-to-arbiter.dkg2.json" "$PO/out/policy-to-arbiter.dkg2.json"
+for p in operator policy arbiter; do
+  d=$RUN/$p
+  others=$(ls "$d"/*-to-$p.dkg2.json)
+  # shellcheck disable=SC2086
+  "$ZF" dkg-finish --state "$d/dkg-state.json" --round2 $others --key-out "$d/$p.key.json" --group-out "$d/group.json" | tee "$d/dkg-result.json"
+done
+for p in operator arbiter; do
+  if [ "$(jq -r '.group_ak + .transcript' "$RUN/$p/dkg-result.json")" != "$(jq -r '.group_ak + .transcript' "$PO/dkg-result.json")" ]; then
+    echo "DKG transcripts differ: stop"; exit 1
+  fi
+done
+echo "  all three parties report the same group key and transcript"
+
+step "policy: create the order from the agreed config (addresses from the config, not from Predge's wallets)"
+SELLER=${SELLER_ADDRESS:-$(addr "$ROOT/.state-testnet/parties/seller/wallet")}
+CLIENT=${CLIENT_REFUND_ADDRESS:-$(addr "$ROOT/.testnet-buyer")}
+RESERVE=${RESERVE_ADDRESS:-$(addr "$ROOT/.state-testnet/parties/reserve/wallet")}
+jq -n --arg id "$ORDER" --arg s "$SELLER" --arg c "$CLIENT" --arg r "$RESERVE" --arg o "$OPK" --arg a "$ARK" \
+  '{order_id:$id, amount_usd_cents:20000, seller_address:$s, buyer_refund_address:$c, reserve_address:$r, operator_pubkey:$o, arbiter_pubkey:$a, quote_max_age_s:1800}' > "$PO/order-config.json"
+z order create --dir "$OD" --config "$PO/order-config.json" --group "$PO/group.json" --policy-key "$PO/policy-ed25519.pem" --quote-key "$PO/quote-ed25519.pem"
+send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
+z order show --order "$OP/order.json" --group "$OP/group.json"
+
+step "policy: payment request; the client pays (testnet buyer wallet)"
+z order funding --dir "$OD" --quote-key "$PO/quote-ed25519.pem" --price-usd "$PRICE"
+ZAT=$(jq -r .zat "$OD/funding-request.json"); ESCROW=$(jq -r .address "$OD/funding-request.json")
+"$DT" wallet -w "$ROOT/.testnet-buyer" send -i "$ROOT/.testnet-buyer/identity.age" --address "$ESCROW" --value "$ZAT" --memo "zescrow fund $ORDER" -s zecrocks | tail -1
+z order wait-funding --dir "$OD" --policy-key "$PO/policy-ed25519.pem"
+send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
+
+step "operator and arbiter: commitments for the coming payouts (public; nonces stay home)"
+z order commit --key "$OP/operator.key.json" --dir "$OP" --count 2
+z order commit --key "$AR/arbiter.key.json" --dir "$AR" --count 1
+send "$PO" "$OP"/operator-*.commit.json "$AR"/arbiter-*.commit.json
+
+
+step "operator: preview delivered (signed on the operator's machine)"
+z order event --order "$OP/order.json" --key "$OP/operator-ed25519.pem" --as operator --type preview_delivered \
+  --evidence-text "preview link for $ORDER sent to the client (testnet run)" --note "seller sent the client a working preview link"
+send "$PO" "$OP"/event-*-preview_delivered.json
+z order add --dir "$OD" --events "$PO"/event-*-preview_delivered.json
+fi
+payout preview_payout operator "$OP"
+
+if [ "$KIND" = A ]; then
+  step "operator: client accepted (signed on the operator's machine)"
+  z order event --order "$OP/order.json" --key "$OP/operator-ed25519.pem" --as operator --type accepted \
+    --evidence-text "client confirms in writing that the final work for $ORDER matches the spec (testnet run)" --note "client confirmed in writing"
+  send "$PO" "$OP"/event-*-accepted.json
+  z order add --dir "$OD" --events "$PO"/event-*-accepted.json
+  payout acceptance_payout operator "$OP"
+else
+  step "the operator (the seller) does not act; the arbiter records the client's dispute and decides it"
+  z order event --order "$AR/order.json" --key "$AR/arbiter-ed25519.pem" --as arbiter --type dispute_opened --by buyer \
+    --reason "client: final work does not match the spec (testnet run)"
+  send "$PO" "$AR"/event-*-dispute_opened.json
+  z order add --dir "$OD" --events "$PO"/event-*-dispute_opened.json
+  send "$AR" "$OD/order.json"
+  z order event --order "$AR/order.json" --key "$AR/arbiter-ed25519.pem" --as arbiter --type dispute_resolved --decision refund_buyer \
+    --reason "client's written complaint: final work does not match the spec" --reason "no acceptance on record"
+  send "$PO" "$AR"/event-*-dispute_resolved.json
+  z order add --dir "$OD" --events "$PO"/event-*-dispute_resolved.json
+  echo "  try: policy issues the acceptance payout to the seller anyway"
+  z order stage --dir "$OD" --key "$PO/policy-ed25519.pem" --stage acceptance_payout --quote-key "$PO/quote-ed25519.pem" --price-usd "$PRICE" 2>&1 | tail -1 || true
+  payout refund arbiter "$AR"
+fi
+
+step "summary"
+z order show --order "$OD/order.json"
+echo "run directory: $RUN"
