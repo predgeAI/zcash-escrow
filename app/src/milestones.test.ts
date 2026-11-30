@@ -111,3 +111,14 @@ test("refund without the operator: the arbiter records the dispute, the policy c
   // Without a policy key in the terms, the policy co-signer cannot issue anything.
   assert.throws(() => planOrderStage(funded(), { stage: "refund", quote: q.quote(4_000_000_000), issuer: "policy" }), /no policy key|refund/);
 });
+
+test("H3: escrow_verified must name exactly the terms' group key, transcript, address and UFVK, before funding", () => {
+  const t = { ...terms(), dkg_transcript: "c".repeat(64) };
+  let s = newOrder(t);
+  const good = { type: "escrow_verified" as const, group_ak: t.group_ak, dkg_transcript: t.dkg_transcript, escrow_address: t.escrow_address, escrow_ufvk: t.escrow_ufvk };
+  assert.throws(() => applyOrderEvent(s, signOrderEvent(s, { ...good, escrow_address: "u-other" }, "operator", op)), /another group key, address or UFVK/);
+  assert.throws(() => applyOrderEvent(s, signOrderEvent(s, { ...good, dkg_transcript: "d".repeat(64) }, "operator", op)), /another DKG transcript/);
+  s = applyOrderEvent(s, signOrderEvent(s, good, "operator", op));
+  assert.deepEqual(s.escrow_verified_by, ["operator"]);
+  assert.throws(() => applyOrderEvent(s, signOrderEvent(s, good, "operator", op)), /already verified/);
+});

@@ -98,6 +98,10 @@ jq -n --arg id "$ORDER" --arg s "$SELLER" --arg c "$CLIENT" --arg r "$RESERVE" -
 z order create --dir "$OD" --config "$PO/order-config.json" --group "$PO/group.json" --policy-key "$PO/policy-ed25519.pem" --quote-key "$PO/quote-ed25519.pem"
 send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
 z order show --order "$OP/order.json" --group "$OP/group.json"
+z order verify-escrow --order "$OP/order.json" --group "$OP/group.json" --key "$OP/operator-ed25519.pem" --as operator
+send "$PO" "$OP"/event-*-escrow_verified-operator.json
+z order add --dir "$OD" --events "$PO"/event-*-escrow_verified-operator.json
+send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
 
 step "policy: payment request; the client pays (testnet buyer wallet)"
 z order funding --dir "$OD" --quote-key "$PO/quote-ed25519.pem" --price-usd "$PRICE"

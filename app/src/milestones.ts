@@ -53,6 +53,8 @@ export interface OrderTerms {
    * payout, and every other signer re-derives the stage from its own replica before signing.
    */
   policy_pubkey?: string;
+  /** DKG transcript hash every party printed at `dkg-finish` (absent for trusted-dealer keys). */
+  dkg_transcript?: string;
   quote_max_age_s: number;
   price_tolerance_bps: number;
   network_fee_budget_zat: number;
@@ -65,7 +67,13 @@ export type OrderEvent =
   /** The client confirmed in writing that the final work matches the spec. */
   | { type: "accepted"; evidence_sha256: string; note: string }
   | { type: "dispute_opened"; by: "buyer" | "seller"; reason: string }
-  | { type: "dispute_resolved"; decision: "release_seller" | "refund_buyer"; reasons: string[] };
+  | { type: "dispute_resolved"; decision: "release_seller" | "refund_buyer"; reasons: string[] }
+  /**
+   * Before funding: the issuer checked on its own machine that the escrow address and UFVK belong
+   * to the group key its own DKG produced (`zescrow-frost escrow-check`) and that the DKG
+   * transcript matches. Every field must equal the terms.
+   */
+  | { type: "escrow_verified"; group_ak: string; dkg_transcript: string | null; escrow_address: string; escrow_ufvk: string };
 
 export type Issuer = "operator" | "arbiter" | "policy";
 const ISSUERS: Issuer[] = ["operator", "arbiter", "policy"];
@@ -82,6 +90,7 @@ const EVENT_ISSUERS: Record<OrderEvent["type"], Issuer[]> = {
   // The arbiter may record a dispute the client raised when the operator (often the seller) does not.
   dispute_opened: ["operator", "arbiter"],
   dispute_resolved: ["arbiter"],
+  escrow_verified: ["operator", "arbiter"],
 };
 
 /** The terms' public key for an issuer. */
@@ -128,6 +137,8 @@ export interface OrderState {
   event_seq: number;
   next_stage_seq: number;
   executed: string[];
+  /** Who has signed escrow_verified (before funding). */
+  escrow_verified_by: Issuer[];
   log: string[];
 }
 
@@ -172,7 +183,7 @@ export function newOrder(terms: OrderTerms, limits: OrderLimits = {}): OrderStat
     terms, terms_sha256: sha256(canonical(terms)), status: "created", preview_delivered: false, accepted: false, disputed: false,
     refund_due: false, shares: { preview: "locked", acceptance: "locked" }, fiat_cents: splitOrder(terms.amount_usd_cents, terms.split),
     tranche_zat: { preview: 0, acceptance: 0 }, principal_zat: 0, funded_zat: 0, escrow_zat: 0, event_seq: 0, next_stage_seq: 1,
-    executed: [], log: [],
+    executed: [], escrow_verified_by: [], log: [],
   };
 }
 
@@ -242,6 +253,15 @@ export function applyOrderEvent(state: OrderState, se: SignedOrderEvent): OrderS
       if (MILESTONES.every((m) => settled(s.shares[m]))) illegal("nothing left in escrow to dispute");
       s.disputed = true;
       break;
+    case "escrow_verified": {
+      if (s.status !== "created") illegal("escrow_verified comes before funding");
+      if (s.escrow_verified_by.includes(e.issuer)) illegal(`the ${e.issuer} already verified the escrow`);
+      if (ev.group_ak !== t.group_ak || ev.escrow_address !== t.escrow_address || ev.escrow_ufvk !== t.escrow_ufvk)
+        illegal("escrow_verified names another group key, address or UFVK than the terms");
+      if ((ev.dkg_transcript ?? null) !== (t.dkg_transcript ?? null)) illegal("escrow_verified names another DKG transcript than the terms");
+      s.escrow_verified_by.push(e.issuer);
+      break;
+    }
     case "dispute_resolved":
       if (e.issuer !== "arbiter") illegal("only the arbiter resolves a dispute");
       if (!s.disputed) illegal("no dispute to resolve");

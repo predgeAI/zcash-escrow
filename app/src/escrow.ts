@@ -265,7 +265,7 @@ export function escrowFromGroup(groupFile: string, wallet: string, name: string)
   const ufvk = /Viewing Key: "(\S+)"/.exec(gen.stdout)![1];
   const enc = (v: string) => (TESTNET ? v : frost(["reencode", "--value", v, "--network", "regtest"]).trim());
   const g = { ak, address: enc(ua), ufvk: enc(ufvk) };
-  frost(["escrow-check", "--group-ak", ak, "--ufvk", g.ufvk, "--address", g.address]);
+  frost(["escrow-check", "--group-ak", ak, "--ufvk", g.ufvk, "--address", g.address, "--network", TESTNET ? NET : "regtest"]);
   // Birthday defaults to the current tip, so the view-only wallet never scans old blocks.
   devtool(["wallet", "-w", wallet, "init-fvk", "--name", name, "--fvk", g.ufvk, "-s", LIGHTWALLETD], { quiet: true });
   if (!TESTNET) pinHeights(wallet);

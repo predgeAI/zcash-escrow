@@ -153,6 +153,8 @@ export function createOrderFile(dir: string, cfg: OrderConfig, opts: { group: st
   const quote = eventKey(opts.quoteKey);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "group.json"), readFileSync(opts.group));
+  const transcript = readJson<{ dkg_transcript?: string }>(opts.group).dkg_transcript;
+  if (MAINNET && !transcript) throw new Error("mainnet orders need a group from the DKG (group.json has no dkg_transcript)");
   // Validate the agreed terms (cap included) before creating the view-only wallet.
   const terms = (g: { ak: string; address: string; ufvk: string }): OrderTerms => ({
     schema: ORDER_SCHEMA, order_id: cfg.order_id, amount_usd_cents: cfg.amount_usd_cents,
@@ -164,6 +166,7 @@ export function createOrderFile(dir: string, cfg: OrderConfig, opts: { group: st
     seller_address: cfg.seller_address, buyer_refund_address: cfg.buyer_refund_address, reserve_address: cfg.reserve_address,
     escrow_address: g.address, escrow_ufvk: g.ufvk, group_ak: g.ak,
     operator_pubkey: cfg.operator_pubkey, arbiter_pubkey: cfg.arbiter_pubkey, quote_pubkey: quote.pubHex, policy_pubkey: policy.pubHex,
+    ...(transcript ? { dkg_transcript: transcript } : {}),
     quote_max_age_s: cfg.quote_max_age_s ?? 900, price_tolerance_bps: cfg.price_tolerance_bps ?? 100,
     network_fee_budget_zat: ORDER_NETWORK_FEE_BUDGET_ZAT,
   });
@@ -186,6 +189,9 @@ export function requestFunding(dir: string, quote: SignedQuote, maxUsdCents: num
   const o = loadOrderFile(file);
   const st = orderFileState(o, maxUsdCents);
   if (st.status !== "created") throw new Error(`order is ${st.status}`);
+  if (!st.escrow_verified_by.includes("operator"))
+    throw new Error("the operator has not signed escrow_verified yet: no payment request before the operator checked the escrow on its own machine");
+  checkQuoteSources(quote);
   const zat = orderFundingZat(o.terms, quote);
   o.funding = { quote, requested_at: new Date().toISOString() };
   writeJson(file, o);
@@ -565,6 +571,31 @@ export async function finishStage(dir: string, stagePath: string, pczt: string, 
   return rec;
 }
 
+/** The network name zescrow-frost escrow-check expects for this run. */
+const escrowNet = () => (NETWORK === "regtest" ? "regtest" : MAINNET ? "main" : "test");
+
+/**
+ * Operator or arbiter, before funding: check on this machine that the order's escrow belongs to
+ * the group this party's own DKG produced (group key, DKG transcript, address and UFVK, on this
+ * network, Orchard only), then sign escrow_verified over exactly those values.
+ */
+export function verifyEscrow(orderPath: string, groupFile: string, keyPath: string, issuer: Issuer, outDir: string, maxUsdCents: number): string {
+  const o = loadOrderFile(orderPath);
+  const t = o.terms;
+  const st = orderFileState(o, maxUsdCents);
+  const ak = frost(["ak", "--group", groupFile]).trim();
+  if (ak !== t.group_ak) throw new Error(`your group.json has group key ${ak}; the terms name ${t.group_ak}: do not fund`);
+  const transcript = readJson<{ dkg_transcript?: string }>(groupFile).dkg_transcript ?? null;
+  if (transcript !== (t.dkg_transcript ?? null)) throw new Error(`your DKG transcript ${transcript} is not the terms' ${t.dkg_transcript}: do not fund`);
+  say(frost(["escrow-check", "--group", groupFile, "--ufvk", t.escrow_ufvk, "--address", t.escrow_address, "--network", escrowNet()]).trim());
+  const se = signOrderEvent(st, { type: "escrow_verified", group_ak: ak, dkg_transcript: transcript, escrow_address: t.escrow_address, escrow_ufvk: t.escrow_ufvk }, issuer, eventKey(keyPath));
+  applyOrderEvent(st, se);
+  const out = join(outDir, `event-${se.envelope.seq}-escrow_verified-${issuer}.json`);
+  writeJson(out, se);
+  say(`order ${t.order_id}: escrow_verified signed by the ${issuer} (terms sha256 ${st.terms_sha256}); send ${out}`);
+  return out;
+}
+
 // ---------- anyone: inspect ----------
 
 export function showOrder(orderPath: string, maxUsdCents: number, groupFile?: string) {
@@ -583,7 +614,7 @@ export function showOrder(orderPath: string, maxUsdCents: number, groupFile?: st
   if (groupFile) {
     const ak = frost(["ak", "--group", groupFile]).trim();
     if (ak !== t.group_ak) throw new Error(`group.json has group key ${ak}, the terms name ${t.group_ak}: do not fund`);
-    say(`  ${frost(["escrow-check", "--group", groupFile, "--ufvk", t.escrow_ufvk, "--address", t.escrow_address]).trim()}`);
+    say(`  ${frost(["escrow-check", "--group", groupFile, "--ufvk", t.escrow_ufvk, "--address", t.escrow_address, "--network", escrowNet()]).trim()}`);
   }
   for (const e of o.events) say(`  event ${e.envelope.seq} ${e.envelope.event.type}${"decision" in e.envelope.event ? ` ${e.envelope.event.decision}` : ""} by the ${e.envelope.issuer} at ${e.envelope.at}`);
   for (const r of o.stages) say(`  stage ${r.stage.instruction.stage_id}: tx ${r.txid} @${r.height ?? "?"}`);
@@ -614,6 +645,7 @@ export const ORDER_USAGE = `order commands (each party runs only its own; ZESCRO
   policy    order wait-funding --dir <d> --policy-key <pem> [--allow-mainnet]
   op / arb  order event --order <order.json> --key <pem> --as operator|arbiter --type preview_delivered|accepted|dispute_opened|dispute_resolved
               [--evidence <file> | --evidence-text <text>] [--note <text>] [--by buyer|seller] [--reason <text>...] [--decision release_seller|refund_buyer] [--out-dir <d>]
+  op / arb  order verify-escrow --order <order.json> --group <group.json> --key <pem> --as operator|arbiter   before funding
   policy    order add --dir <d> --events <event.json>...
   policy    order stage --dir <d> --key <pem> --stage preview_payout|acceptance_payout|refund --quote-key <pem> (--prices ... | --price-usd <n>)
   policy    order build --dir <d> --stage <stage.json> [--allow-mainnet]
@@ -650,6 +682,8 @@ export async function orderCli(argv: string[]) {
       return void requestFunding(one("dir"), quote(), max);
     case "wait-funding":
       return void (await waitFunding(one("dir"), one("policy-key"), max, allow));
+    case "verify-escrow":
+      return void verifyEscrow(one("order"), one("group"), one("key"), one("as") as Issuer, one("out-dir", dirname(one("order"))), max);
     case "event": {
       const as = one("as") as Issuer;
       return void signEventFile(one("order"), one("key"), as, {

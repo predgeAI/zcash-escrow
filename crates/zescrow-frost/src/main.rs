@@ -98,6 +98,9 @@ enum Cmd {
         ufvk: String,
         #[arg(long)]
         address: String,
+        /// main | test | regtest: the UFVK and the address must both be for this network.
+        #[arg(long)]
+        network: String,
     },
     /// Print the group verifying key (Orchard/Ironwood `ak`) as hex.
     Ak {
@@ -254,6 +257,9 @@ struct Group {
     threshold: u16,
     parties: BTreeMap<String, rp::Identifier>,
     public_key_package: rp::keys::PublicKeyPackage,
+    /// DKG transcript hash (absent for trusted-dealer keys).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dkg_transcript: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -525,15 +531,50 @@ fn dkg_finish(state: &DkgState, msgs: Vec<DkgRound2>) -> Result<(PartyKey, Group
     }
     Ok((
         PartyKey { party: state.party.clone(), identifier: state.identifier, key_package },
-        Group { threshold: 2, parties, public_key_package },
+        Group {
+            threshold: 2,
+            parties,
+            public_key_package,
+            dkg_transcript: Some(dkg_transcript(state)?),
+        },
     ))
 }
 
 /// The escrow's UFVK must carry the group's `ak`, and the address must be one of its external
 /// addresses. Returns the UFVK's network.
-fn escrow_check(group_ak: &[u8], ufvk: &str, address: &str) -> Result<String> {
-    use zcash_address::unified::{Encoding, Ufvk};
-    let (net, _) = Ufvk::decode(ufvk.trim()).map_err(|e| eyre!("not a UFVK: {e}"))?;
+fn escrow_check(group_ak: &[u8], ufvk: &str, address: &str, network: &str) -> Result<String> {
+    use zcash_address::unified::{Address, Container, Encoding, Fvk, Receiver, Ufvk};
+    use zcash_protocol::consensus::NetworkType;
+    let want = match network {
+        "main" => NetworkType::Main,
+        "test" => NetworkType::Test,
+        "regtest" => NetworkType::Regtest,
+        _ => return Err(eyre!("--network must be main, test or regtest")),
+    };
+    let (net, u) = Ufvk::decode(ufvk.trim()).map_err(|e| eyre!("not a UFVK: {e}"))?;
+    if net != want {
+        return Err(eyre!("the UFVK is for {net:?}, not {network}"));
+    }
+    // Exactly one item, Orchard: no transparent or Sapling key that could receive or reveal funds.
+    let items = u.items();
+    if items.len() != 1 || !matches!(items[0], Fvk::Orchard(_)) {
+        return Err(eyre!(
+            "the UFVK must hold exactly one Orchard key and nothing else ({} items)",
+            items.len()
+        ));
+    }
+    let (anet, ua) =
+        Address::decode(address.trim()).map_err(|e| eyre!("not a unified address: {e}"))?;
+    if anet != want {
+        return Err(eyre!("the escrow address is for {anet:?}, not {network}"));
+    }
+    let receivers = ua.items();
+    if receivers.len() != 1 || !matches!(receivers[0], Receiver::Orchard(_)) {
+        return Err(eyre!(
+            "the escrow address must have exactly one receiver, Orchard ({} receivers)",
+            receivers.len()
+        ));
+    }
     let c = ChangePolicy::from_ufvk(ufvk, ChangeAmount::Min(0))?;
     c.check_group_ak(group_ak)?;
     let receiver = orchard_receiver(address)?;
@@ -1110,7 +1151,7 @@ fn main() -> Result<()> {
             }
             write_json(
                 &out.join("group.json"),
-                &Group { threshold: 2, parties, public_key_package: pubkeys },
+                &Group { threshold: 2, parties, public_key_package: pubkeys, dkg_transcript: None },
             )?;
             println!("wrote 3 key packages and group.json to {}", out.display());
         }
@@ -1162,7 +1203,7 @@ fn main() -> Result<()> {
                 })
             );
         }
-        Cmd::EscrowCheck { group, group_ak, ufvk, address } => {
+        Cmd::EscrowCheck { group, group_ak, ufvk, address, network } => {
             let ak = match (group, group_ak) {
                 (Some(g), None) => {
                     let g: Group = read_json(&g)?;
@@ -1171,7 +1212,7 @@ fn main() -> Result<()> {
                 (None, Some(h)) => hex::decode(h.trim())?,
                 _ => return Err(eyre!("give --group or --group-ak")),
             };
-            let net = escrow_check(&ak, &ufvk, &address)?;
+            let net = escrow_check(&ak, &ufvk, &address, &network)?;
             println!(
                 "escrow OK ({net}): UFVK belongs to group key {}, address belongs to that UFVK",
                 hex::encode(ak)
@@ -2184,10 +2225,23 @@ mod tests {
         const AK: &str = "ad137afd46427f569102c6345611e25398e6a8d44e92f256fb43ec36e7cde22f";
         const ESCROW: &str = "utest10p9pflqy4kz3h5j0xkyh0pw7lems6anqdyurl98gqwydjsf9kxe8lkuel44fc7kmaaht2x4mqtpda3486gypk6vdl45r7uz8xgaqdgx8";
         const OTHER: &str = "utest103cv9dfmfqhkv8ptjlwmmyh84prafu3ktam8uva43sqckszt8jmdcafctrlx634sxaa2ucc5790t7q997juc2zje3ynxv6p7hqwvurq7";
-        escrow_check(&hex::decode(AK).unwrap(), UFVK, ESCROW).unwrap();
-        let err = escrow_check(&hex::decode(AK).unwrap(), UFVK, OTHER).unwrap_err();
+        escrow_check(&hex::decode(AK).unwrap(), UFVK, ESCROW, "test").unwrap();
+        let err = escrow_check(&hex::decode(AK).unwrap(), UFVK, OTHER, "test").unwrap_err();
         assert!(err.to_string().contains("not an address of this UFVK"), "{err}");
-        let err = escrow_check(&[7u8; 32], UFVK, ESCROW).unwrap_err();
+        let err = escrow_check(&hex::decode(AK).unwrap(), UFVK, ESCROW, "main").unwrap_err();
+        assert!(err.to_string().contains("not main"), "{err}");
+        // An address with an extra receiver (here: the same Orchard receiver plus a transparent one) is refused.
+        {
+            use zcash_address::unified::{Address, Container, Encoding, Receiver};
+            use zcash_protocol::consensus::NetworkType;
+            let (_, ua) = Address::decode(ESCROW).unwrap();
+            let mut rs = ua.items();
+            rs.push(Receiver::P2pkh([1u8; 20]));
+            let two = Address::try_from_items(rs).unwrap().encode(&NetworkType::Test);
+            let err = escrow_check(&hex::decode(AK).unwrap(), UFVK, &two, "test").unwrap_err();
+            assert!(err.to_string().contains("exactly one receiver"), "{err}");
+        }
+        let err = escrow_check(&[7u8; 32], UFVK, ESCROW, "test").unwrap_err();
         assert!(err.to_string().contains("not this FROST group's key"), "{err}");
     }
 }
