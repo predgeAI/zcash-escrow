@@ -30,7 +30,7 @@ import {
 } from "./milestones.ts";
 import { balance, escrowFromGroup, fmt, minedHeight, waitChain, zip321Uri } from "./escrow.ts";
 import { checkPayout, signPayout, type Expect, type PayoutCheck } from "./payout-check.ts";
-import { signQuote, type SignedQuote } from "./pricelock.ts";
+import { localQuoteSigner, signQuote, zatForFiat, type SignedQuote } from "./pricelock.ts";
 import { LIGHTWALLETD, MAINNET, NETWORK, devtool, frost, say, zcashSign } from "./tools.ts";
 import { canonical, loadArbiterKey, sha256, type ArbiterKey } from "./verdict.ts";
 
@@ -111,10 +111,35 @@ function eventKey(path: string): ArbiterKey {
   return loadArbiterKey(path);
 }
 
-/** A ZEC/USD quote at a hand-set price, signed with the quote key. */
+/** Fewest exchange prices a mainnet quote must be the median of. */
+export const MAINNET_MIN_QUOTE_SOURCES = 3;
+
+/** A ZEC/USD quote at a hand-set price, signed with the quote key. Testnet only. */
 export function handSetQuote(quoteKeyPath: string, priceUsd: number): SignedQuote {
+  if (MAINNET) throw new Error(`a hand-set price is not accepted on mainnet: give --prices <exchange>=<usd> ... (at least ${MAINNET_MIN_QUOTE_SOURCES})`);
   const micros = Math.round(priceUsd * 1e6);
   return signQuote(eventKey(quoteKeyPath), micros, new Date(), [{ name: "hand-set", price_micros: micros }]);
+}
+
+/** A ZEC/USD quote at the median of several exchanges' prices (`kraken=41.2 coinbase=41.3 ...`). */
+export function medianQuote(quoteKeyPath: string, prices: string[]): SignedQuote {
+  const sources = prices.map((p) => {
+    const m = /^([A-Za-z0-9_.-]+)=([0-9]+(?:\.[0-9]+)?)$/.exec(p);
+    if (!m) throw new Error(`--prices wants <exchange>=<usd>, got ${p}`);
+    return { name: m[1], price_micros: Math.round(Number(m[2]) * 1e6) };
+  });
+  if (new Set(sources.map((x) => x.name)).size !== sources.length) throw new Error("--prices names an exchange twice");
+  const q = localQuoteSigner(quoteKeyPath).quoteMedian(sources);
+  checkQuoteSources(q);
+  return q;
+}
+
+/** On mainnet a quote must be the median of at least MAINNET_MIN_QUOTE_SOURCES named exchanges, never hand-set. */
+export function checkQuoteSources(q: SignedQuote) {
+  if (!MAINNET) return;
+  const src = q.quote.sources;
+  if (src.length < MAINNET_MIN_QUOTE_SOURCES || src.some((x) => /hand-set|local-test-price/i.test(x.name)) || new Set(src.map((x) => x.name)).size !== src.length)
+    throw new Error(`quote is not the median of at least ${MAINNET_MIN_QUOTE_SOURCES} distinct exchange prices: refused on mainnet`);
 }
 
 // ---------- coordinator (policy co-signer): create, fund ----------
@@ -288,15 +313,45 @@ const stageSeq = (ss: SignedOrderStage) => ss.instruction.seq;
  * this moment; another signer, who may answer hours later, checks it at the instruction's
  * issued_at, which must be at most SIGNER_MAX_DELAY_S old (the transaction expires sooner anyway).
  */
-export function checkStage(o: OrderFile, ss: SignedOrderStage, pczt: string, opts: { maxUsdCents: number; signed?: string[]; coordinator: boolean }): { expect: Expect; check: PayoutCheck } {
+export interface SignerPriceCheck {
+  /** The signer's own ZEC/USD price (USD micros), e.g. its own look at several exchanges. Mandatory on mainnet when signing. */
+  referenceMicros?: number;
+  /** Absolute cap on what one stage may pay out in total, zat. */
+  maxStageZat?: number;
+}
+
+export function checkStage(o: OrderFile, ss: SignedOrderStage, pczt: string, opts: { maxUsdCents: number; signed?: string[]; coordinator: boolean } & SignerPriceCheck): { expect: Expect; check: PayoutCheck } {
   const st = orderFileState(o, opts.maxUsdCents);
+  checkQuoteSources(ss.instruction.quote);
+  checkStageAmounts(o, ss, opts);
   const issued = new Date(ss.instruction.issued_at);
   const age = (Date.now() - issued.getTime()) / 1000;
   if (!Number.isFinite(age) || age < -60) throw new Error("instruction is dated in the future");
   if (!opts.coordinator && age > SIGNER_MAX_DELAY_S) throw new Error(`instruction is ${Math.round(age / 60)} min old: ask for a new one`);
-  const e = checkOrderStage(st, ss, { signed: opts.signed, now: opts.coordinator ? new Date() : issued });
+  const e = checkOrderStage(st, ss, { signed: opts.signed, now: opts.coordinator ? new Date() : issued, reference_price_micros: opts.referenceMicros });
   const expect: Expect = { to: e.to, min: e.min, max: e.max, memo: e.memo, exact: e.exact, change: e.change };
   return { expect, check: checkPayout(pczt, expect, o.terms.group_ak) };
+}
+
+/**
+ * Price-independent bounds a signer applies on top of the stage plan: with its own reference
+ * price, the main payment may be at most the stage's dollar value at that price plus the price
+ * tolerance; with --max-stage-zat, everything the stage pays out together is capped.
+ */
+export function checkStageAmounts(o: OrderFile, ss: SignedOrderStage, opts: SignerPriceCheck) {
+  const ins = ss.instruction;
+  const total = ins.payments.reduce((a, p) => a + p.zat, 0);
+  if (opts.maxStageZat !== undefined && total > opts.maxStageZat) throw new Error(`stage pays ${total} zat in total, above this signer's cap of ${opts.maxStageZat} zat`);
+  if (opts.referenceMicros !== undefined) {
+    const fair = zatForFiat(ins.fiat_usd_cents, opts.referenceMicros);
+    const bound = Math.floor((fair * (10_000 + o.terms.price_tolerance_bps)) / 10_000);
+    if (ins.payments[0].zat > bound) throw new Error(`stage pays ${ins.payments[0].zat} zat to the ${ins.payments[0].party}, above $${(ins.fiat_usd_cents / 100).toFixed(2)} at this signer's price (${bound} zat with tolerance)`);
+  }
+}
+
+/** Signing on mainnet needs the signer's own reference price. */
+function needReference(opts: SignerPriceCheck) {
+  if (MAINNET && opts.referenceMicros === undefined) throw new Error("on mainnet every signer checks the price itself: add --reference-price-usd <your own ZEC/USD price>");
 }
 
 function describe(o: OrderFile, ss: SignedOrderStage, c: PayoutCheck) {
@@ -339,14 +394,15 @@ const keyInfo = (keyPath: string) => readJson<KeyFile>(keyPath);
  * the PCZT on its own copy of the order and makes one commitment per spend of that PCZT, so no
  * nonce waits on disk longer than one payout. Without `stage`: a pool of `count` commitments.
  */
-export function commitPool(keyPath: string, dir: string, count: number, stage?: { order: string; stage: string; pczt: string; maxUsdCents: number }): string[] {
+export function commitPool(keyPath: string, dir: string, count: number, stage?: { order: string; stage: string; pczt: string; maxUsdCents: number } & SignerPriceCheck): string[] {
   const { party } = keyInfo(keyPath);
   let n = count;
   let tag = "";
   if (stage) {
     const o = loadOrderFile(stage.order);
     const ss = readJson<SignedOrderStage>(stage.stage);
-    const { check } = checkStage(o, ss, stage.pczt, { maxUsdCents: stage.maxUsdCents, coordinator: false });
+    needReference(stage);
+    const { check } = checkStage(o, ss, stage.pczt, { ...stage, coordinator: false });
     say(`${party}: order ${o.terms.order_id}`);
     describe(o, ss, check);
     n = check.alphas.length;
@@ -405,12 +461,13 @@ const signedStages = (dir: string): string[] => (existsSync(ledgerPath(dir)) ? r
  * The nonces are found by matching this party's commitment inside the package, and are deleted.
  * A stage this signer already signed is refused (ledger in <dir>/signed-stages.json).
  */
-export function signStage(opts: { order: string; stage: string; pczt: string; key: string; packages: string[]; dir: string; maxUsdCents: number; coordinator: boolean }): string[] {
+export function signStage(opts: { order: string; stage: string; pczt: string; key: string; packages: string[]; dir: string; maxUsdCents: number; coordinator: boolean; allowMainnet?: boolean } & SignerPriceCheck): string[] {
+  needReference(opts);
   const o = loadOrderFile(opts.order);
   const ss = readJson<SignedOrderStage>(opts.stage);
   const me = keyInfo(opts.key);
   const ledger = signedStages(opts.dir);
-  const { expect, check } = checkStage(o, ss, opts.pczt, { maxUsdCents: opts.maxUsdCents, signed: ledger, coordinator: opts.coordinator });
+  const { expect, check } = checkStage(o, ss, opts.pczt, { ...opts, signed: ledger });
   say(`${me.party}: order ${o.terms.order_id}`);
   describe(o, ss, check);
   const groupAk = frost(["ak", "--group", groupFor(opts)]).trim();
@@ -553,17 +610,18 @@ export const ORDER_USAGE = `order commands (each party runs only its own; ZESCRO
   anyone    order event-key --out <pem>                                    new Ed25519 event key; prints the public key
   anyone    order show --order <order.json> [--group <group.json>]         replay and verify the order; with --group, check the escrow
   policy    order create --dir <d> --config <cfg.json> --group <group.json> --policy-key <pem> --quote-key <pem> [--allow-mainnet]
-  policy    order funding --dir <d> --quote-key <pem> --price-usd <n>     fix the deposit at a quote; prints the payment request
+  policy    order funding --dir <d> --quote-key <pem> (--prices <exchange>=<usd>... | --price-usd <n> on testnet)   fix the deposit; prints the payment request
   policy    order wait-funding --dir <d> --policy-key <pem> [--allow-mainnet]
   op / arb  order event --order <order.json> --key <pem> --as operator|arbiter --type preview_delivered|accepted|dispute_opened|dispute_resolved
               [--evidence <file> | --evidence-text <text>] [--note <text>] [--by buyer|seller] [--reason <text>...] [--decision release_seller|refund_buyer] [--out-dir <d>]
   policy    order add --dir <d> --events <event.json>...
-  policy    order stage --dir <d> --key <pem> --stage preview_payout|acceptance_payout|refund --quote-key <pem> --price-usd <n>
+  policy    order stage --dir <d> --key <pem> --stage preview_payout|acceptance_payout|refund --quote-key <pem> (--prices ... | --price-usd <n>)
   policy    order build --dir <d> --stage <stage.json> [--allow-mainnet]
   signer    order commit --key <party.key.json> --dir <d> --order <order.json> --stage <stage.json> --pczt <p>   (just in time; or --count <n> for a pool)
   policy    order package --dir <d> --stage <stage.json> --pczt <p> --commits <a.commit.json> <b.commit.json>
   signer    order sign --order <order.json> --stage <stage.json> --pczt <p> --key <party.key.json> --packages <package.json>... --dir <d> [--coordinator]
   policy    order finish --dir <d> --stage <stage.json> --pczt <p> --shares <a.sigshare.json> <b.sigshare.json> [--allow-mainnet]
+  commit and sign take --reference-price-usd <your own ZEC/USD price> (mandatory on mainnet) and --max-stage-zat <n>
   every command that reads an order takes --max-order-usd <n> (default 200)`;
 
 export async function orderCli(argv: string[]) {
@@ -577,6 +635,9 @@ export async function orderCli(argv: string[]) {
   const max = Math.round(Number(one("max-order-usd", "200")) * 100);
   if (!Number.isSafeInteger(max) || max <= 0) throw new Error("--max-order-usd must be a positive number");
   const allow = !!f["allow-mainnet"];
+  const refMicros = () => (f["reference-price-usd"] ? Math.round(Number(f["reference-price-usd"][0]) * 1e6) : undefined);
+  const maxStageZat = () => (f["max-stage-zat"] ? Number(f["max-stage-zat"][0]) : undefined);
+  const quote = () => (f.prices ? medianQuote(one("quote-key"), f.prices) : handSetQuote(one("quote-key"), Number(one("price-usd"))));
   switch (sub) {
     case "event-key":
       return void console.log(newEventKey(one("out")));
@@ -586,7 +647,7 @@ export async function orderCli(argv: string[]) {
       return void createOrderFile(one("dir"), readJson<OrderConfig>(one("config")),
         { group: one("group"), policyKey: one("policy-key"), quoteKey: one("quote-key"), maxUsdCents: max, allowMainnet: allow });
     case "funding":
-      return void requestFunding(one("dir"), handSetQuote(one("quote-key"), Number(one("price-usd"))), max);
+      return void requestFunding(one("dir"), quote(), max);
     case "wait-funding":
       return void (await waitFunding(one("dir"), one("policy-key"), max, allow));
     case "event": {
@@ -601,17 +662,17 @@ export async function orderCli(argv: string[]) {
     case "stage": {
       const dir = one("dir");
       return void signStageFile(one("order", join(dir, "order.json")), one("key"), (f.as?.[0] ?? "policy") as Issuer, one("stage") as OrderStageKind,
-        handSetQuote(one("quote-key"), Number(one("price-usd"))), dir, max);
+        quote(), dir, max);
     }
     case "build":
       return void (await buildStage(one("dir"), one("stage"), max, allow));
     case "commit":
       return void commitPool(one("key"), one("dir"), Number(one("count", "1")),
-        f.stage ? { order: one("order"), stage: one("stage"), pczt: one("pczt"), maxUsdCents: max } : undefined);
+        f.stage ? { order: one("order"), stage: one("stage"), pczt: one("pczt"), maxUsdCents: max, referenceMicros: refMicros(), maxStageZat: maxStageZat() } : undefined);
     case "package":
       return void makePackages(one("dir"), one("stage"), one("pczt"), f.commits ?? [], max);
     case "sign":
-      return void signStage({ order: one("order"), stage: one("stage"), pczt: one("pczt"), key: one("key"), packages: f.packages ?? [], dir: one("dir"), maxUsdCents: max, coordinator: !!f.coordinator });
+      return void signStage({ order: one("order"), stage: one("stage"), pczt: one("pczt"), key: one("key"), packages: f.packages ?? [], dir: one("dir"), maxUsdCents: max, coordinator: !!f.coordinator, referenceMicros: refMicros(), maxStageZat: maxStageZat() });
     case "finish":
       return void (await finishStage(one("dir"), one("stage"), one("pczt"), f.shares ?? [], max, allow));
     default:

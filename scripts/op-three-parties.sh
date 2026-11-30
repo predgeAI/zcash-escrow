@@ -39,15 +39,15 @@ payout() {
   local pczt=$OD/stage-$n.proven.pczt
   send "$wd" "$OD/order.json" "$sf" "$pczt"
   local wsf=$wd/$(basename "$sf") wpczt=$wd/$(basename "$pczt")
-  z order commit --key "$wd/$who.key.json" --dir "$wd" --order "$wd/order.json" --stage "$wsf" --pczt "$wpczt"
+  z order commit --key "$wd/$who.key.json" --dir "$wd" --order "$wd/order.json" --stage "$wsf" --pczt "$wpczt" --reference-price-usd "$PRICE"
   send "$PO" "$wd"/$who-s$n-*.commit.json
-  z order commit --key "$PO/policy.key.json" --dir "$PO" --order "$OD/order.json" --stage "$sf" --pczt "$pczt"
+  z order commit --key "$PO/policy.key.json" --dir "$PO" --order "$OD/order.json" --stage "$sf" --pczt "$pczt" --reference-price-usd "$PRICE"
   z order package --dir "$OD" --stage "$sf" --pczt "$pczt" --commits "$PO"/$who-s$n-*.commit.json "$PO"/policy-s$n-*.commit.json
-  z order sign --order "$OD/order.json" --stage "$sf" --pczt "$pczt" --key "$PO/policy.key.json" --packages "$OD/package-$n-0.json" --dir "$PO" --coordinator
+  z order sign --order "$OD/order.json" --stage "$sf" --pczt "$pczt" --key "$PO/policy.key.json" --packages "$OD/package-$n-0.json" --dir "$PO" --coordinator --reference-price-usd "$PRICE"
   send "$wd" "$OD/package-$n-0.json"
-  z order sign --order "$wd/order.json" --stage "$wsf" --pczt "$wpczt" --key "$wd/$who.key.json" --packages "$wd/package-$n-0.json" --dir "$wd"
+  z order sign --order "$wd/order.json" --stage "$wsf" --pczt "$wpczt" --key "$wd/$who.key.json" --packages "$wd/package-$n-0.json" --dir "$wd" --reference-price-usd "$PRICE" --max-stage-zat 6000000
   echo "  try: $who signs the same stage a second time"
-  if z order sign --order "$wd/order.json" --stage "$wsf" --pczt "$wpczt" --key "$wd/$who.key.json" --packages "$wd/package-$n-0.json" --dir "$wd" 2>&1 | tail -1; then :; fi
+  if z order sign --order "$wd/order.json" --stage "$wsf" --pczt "$wpczt" --key "$wd/$who.key.json" --packages "$wd/package-$n-0.json" --dir "$wd" --reference-price-usd "$PRICE" 2>&1 | tail -1; then :; fi
   send "$PO" "$wd/$who-$n-0.sigshare.json"
   z order finish --dir "$OD" --stage "$sf" --pczt "$pczt" --shares "$PO/policy-$n-0.sigshare.json" "$PO/$who-$n-0.sigshare.json"
   send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
