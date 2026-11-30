@@ -78,3 +78,36 @@ test("a tampered instruction is refused", () => {
   ins.payments[0].to = "u-attacker";
   assert.throws(() => checkOrderStage(s, signOrderStage(ins, op)), /does not match/);
 });
+
+test("the order cap: $200 by default, a higher cap only when the caller sets it", () => {
+  const t = { ...terms(), amount_usd_cents: 20_001 };
+  assert.throws(() => newOrder(t), /above the order cap of 20000/);
+  assert.equal(newOrder(t, { max_usd_cents: 50_000 }).terms.amount_usd_cents, 20_001);
+  assert.throws(() => newOrder({ ...terms(), amount_usd_cents: 9_000 }, { max_usd_cents: 5_000 }), /above the order cap/);
+});
+
+test("refund without the operator: the arbiter records the dispute, the policy co-signer issues the refund", () => {
+  const pol = loadArbiterKey(join(dir, "pol.pem"));
+  const t = { ...terms(), policy_pubkey: pol.pubHex };
+  let s = newOrder(t);
+  const quote = q.quote(4_000_000_000);
+  // The policy co-signer may record the deposit; the operator's events stay the operator's.
+  s = applyOrderEvent(s, signOrderEvent(s, { type: "funded", funded_zat: orderFundingZat(t, quote), quote, paid_at: new Date().toISOString() }, "policy", pol));
+  assert.throws(() => applyOrderEvent(s, signOrderEvent(s, { type: "preview_delivered", evidence_sha256: H, note: "x" }, "policy", pol)), /must be issued by the operator/);
+  assert.throws(() => applyOrderEvent(s, signOrderEvent(s, { type: "accepted", evidence_sha256: H, note: "x" }, "arbiter", arb)), /must be issued by the operator/);
+  s = ev(s, { type: "preview_delivered", evidence_sha256: H, note: "preview" });
+  const p = signOrderStage(planOrderStage(s, { stage: "preview_payout", quote: q.quote(4_000_000_000), issuer: "policy" }), pol);
+  checkOrderStage(s, p);
+  s = applyOrderStage(s, p);
+  // The operator is the seller and stays silent: the arbiter opens the client's dispute and decides it.
+  s = ev(s, { type: "dispute_opened", by: "buyer", reason: "final work does not match the spec" }, "arbiter");
+  assert.throws(() => applyOrderEvent(s, signOrderEvent(s, { type: "dispute_resolved", decision: "refund_buyer", reasons: ["x"] }, "policy", pol)), /must be issued by the arbiter/);
+  s = ev(s, { type: "dispute_resolved", decision: "refund_buyer", reasons: ["client's complaint"] }, "arbiter");
+  const r = signOrderStage(planOrderStage(s, { stage: "refund", quote: q.quote(4_000_000_000), issuer: "policy" }), pol);
+  assert.equal(checkOrderStage(s, r).to, "u-buyer");
+  const done = applyOrderStage(s, r);
+  assert.equal(done.shares.acceptance, "refunded");
+  assert.equal(done.status, "closed");
+  // Without a policy key in the terms, the policy co-signer cannot issue anything.
+  assert.throws(() => planOrderStage(funded(), { stage: "refund", quote: q.quote(4_000_000_000), issuer: "policy" }), /no policy key|refund/);
+});

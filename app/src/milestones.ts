@@ -47,6 +47,12 @@ export interface OrderTerms {
   operator_pubkey: string;
   arbiter_pubkey: string;
   quote_pubkey: string;
+  /**
+   * The policy co-signer's Ed25519 key (optional). When set, the policy co-signer may record the
+   * `funded` event and issue stage instructions. It still needs a second FROST share for any
+   * payout, and every other signer re-derives the stage from its own replica before signing.
+   */
+  policy_pubkey?: string;
   quote_max_age_s: number;
   price_tolerance_bps: number;
   network_fee_budget_zat: number;
@@ -61,7 +67,30 @@ export type OrderEvent =
   | { type: "dispute_opened"; by: "buyer" | "seller"; reason: string }
   | { type: "dispute_resolved"; decision: "release_seller" | "refund_buyer"; reasons: string[] };
 
-export type Issuer = "operator" | "arbiter";
+export type Issuer = "operator" | "arbiter" | "policy";
+const ISSUERS: Issuer[] = ["operator", "arbiter", "policy"];
+
+/** Default cap on one order (amount_usd_cents): $200. */
+export const DEFAULT_MAX_ORDER_USD_CENTS = 20_000;
+export interface OrderLimits { max_usd_cents?: number }
+
+/** Who may issue each event. */
+const EVENT_ISSUERS: Record<OrderEvent["type"], Issuer[]> = {
+  funded: ["operator", "policy"],
+  preview_delivered: ["operator"],
+  accepted: ["operator"],
+  // The arbiter may record a dispute the client raised when the operator (often the seller) does not.
+  dispute_opened: ["operator", "arbiter"],
+  dispute_resolved: ["arbiter"],
+};
+
+/** The terms' public key for an issuer. */
+export function issuerKey(t: OrderTerms, issuer: Issuer): string {
+  if (issuer === "operator") return t.operator_pubkey;
+  if (issuer === "arbiter") return t.arbiter_pubkey;
+  if (issuer === "policy" && t.policy_pubkey) return t.policy_pubkey;
+  throw new IllegalTransition(`the terms name no ${issuer} key`);
+}
 
 export interface OrderEnvelope {
   schema: typeof ORDER_EVENT_SCHEMA;
@@ -115,16 +144,19 @@ function quoteOk(q: SignedQuote, t: OrderTerms, at: Date, reference?: number) {
   try { return checkQuote(q, quotePolicy(t), at, reference); } catch (e) { return illegal((e as Error).message); }
 }
 
-export function validateOrderTerms(t: OrderTerms): void {
+export function validateOrderTerms(t: OrderTerms, limits: OrderLimits = {}): void {
   if (t.schema !== ORDER_SCHEMA) throw new Error("not a milestone-order/1 terms object");
   if (!t.order_id || /[^A-Za-z0-9_.-]/.test(t.order_id)) throw new Error("order_id must be [A-Za-z0-9_.-]+");
   if (!isInt(t.amount_usd_cents, 1)) throw new Error("amount_usd_cents must be a positive integer");
+  const max = limits.max_usd_cents ?? DEFAULT_MAX_ORDER_USD_CENTS;
+  if (t.amount_usd_cents > max) throw new Error(`amount_usd_cents ${t.amount_usd_cents} is above the order cap of ${max} cents ($${(max / 100).toFixed(2)})`);
   if (!MILESTONES.every((m) => isInt(t.split[m], 1)) || MILESTONES.reduce((a, m) => a + t.split[m], 0) !== BPS)
     throw new Error("split must be positive integers summing to 10000 bps");
   const addrs = [t.seller_address, t.buyer_refund_address, t.reserve_address, t.escrow_address];
   if (addrs.some((a) => !a) || new Set(addrs).size !== addrs.length) throw new Error("seller, refund, reserve and escrow addresses are required and must differ");
   for (const k of ["escrow_ufvk", "group_ak", "operator_pubkey", "arbiter_pubkey", "quote_pubkey"] as const) if (!t[k]) throw new Error(`${k} is required`);
-  if (t.operator_pubkey === t.arbiter_pubkey) throw new Error("operator and arbiter must use different keys");
+  const keys = [t.operator_pubkey, t.arbiter_pubkey, ...(t.policy_pubkey !== undefined ? [t.policy_pubkey] : [])];
+  if (new Set(keys).size !== keys.length) throw new Error("operator, arbiter and policy must use different keys");
   if (!isInt(t.quote_max_age_s, 1) || !isInt(t.price_tolerance_bps) || !isInt(t.network_fee_budget_zat)) throw new Error("bad quote policy or fee budget");
 }
 
@@ -134,8 +166,8 @@ export function splitOrder(total: number, split: Record<Milestone, number>): Rec
   return { preview, acceptance: total - preview };
 }
 
-export function newOrder(terms: OrderTerms): OrderState {
-  validateOrderTerms(terms);
+export function newOrder(terms: OrderTerms, limits: OrderLimits = {}): OrderState {
+  validateOrderTerms(terms, limits);
   return {
     terms, terms_sha256: sha256(canonical(terms)), status: "created", preview_delivered: false, accepted: false, disputed: false,
     refund_due: false, shares: { preview: "locked", acceptance: "locked" }, fiat_cents: splitOrder(terms.amount_usd_cents, terms.split),
@@ -159,13 +191,15 @@ export function applyOrderEvent(state: OrderState, se: SignedOrderEvent): OrderS
   const e = se.envelope;
   const t = state.terms;
   if (e.schema !== ORDER_EVENT_SCHEMA || e.order_id !== t.order_id) illegal("event is for another order");
-  const want = e.issuer === "operator" ? t.operator_pubkey : e.issuer === "arbiter" ? t.arbiter_pubkey : illegal("unknown issuer");
+  if (!ISSUERS.includes(e.issuer)) illegal("unknown issuer");
+  const want = issuerKey(t, e.issuer);
   if (e.issuer_pubkey !== want || !verifyCanonical(e, se.signature, want)) illegal(`event signature is not the ${e.issuer}'s`);
   if (e.seq !== state.event_seq + 1) illegal(`event seq ${e.seq} replayed or out of order (expected ${state.event_seq + 1})`);
   const s = clone(state);
   s.event_seq = e.seq;
   const ev = e.event;
-  if (ev.type !== "dispute_resolved" && e.issuer !== "operator") illegal(`${ev.type} must be issued by the operator`);
+  const allowed = EVENT_ISSUERS[ev.type];
+  if (allowed && !allowed.includes(e.issuer)) illegal(`${ev.type} must be issued by the ${allowed.join(" or the ")}`);
   if (s.status === "closed") illegal(`order is closed; ${ev.type} not allowed`);
   const open = () => {
     if (s.status !== "funded") illegal(`${ev.type} before funding`);
@@ -348,7 +382,7 @@ export function planOrderStage(s: OrderState, req: OrderStageRequest): OrderStag
   const issuer = req.issuer ?? "operator";
   return {
     ...body, memo: `zescrow stage ${sha256(canonical(body)).slice(0, 32)}`, issuer,
-    issuer_pubkey: req.issuer_pubkey ?? (issuer === "operator" ? t.operator_pubkey : t.arbiter_pubkey), issued_at: at.toISOString(),
+    issuer_pubkey: req.issuer_pubkey ?? issuerKey(t, issuer), issued_at: at.toISOString(),
   };
 }
 
@@ -373,7 +407,8 @@ export function checkOrderStage(s: OrderState, ss: SignedOrderStage, opts: { now
   if (ins.schema !== STAGE_SCHEMA || ins.kind !== "stage" || ins.order_schema !== ORDER_SCHEMA) illegal("not an order stage instruction");
   if (ins.deal_id !== t.order_id || ins.terms_sha256 !== s.terms_sha256 || ins.escrow_address !== t.escrow_address || ins.group_ak !== t.group_ak)
     illegal("instruction is for another order or escrow");
-  const key = ins.issuer === "operator" ? t.operator_pubkey : ins.issuer === "arbiter" ? t.arbiter_pubkey : illegal("unknown issuer");
+  if (!ISSUERS.includes(ins.issuer)) illegal("unknown issuer");
+  const key = issuerKey(t, ins.issuer);
   if (ins.issuer_pubkey !== key || !verifyCanonical(ins, ss.signature, key)) illegal(`instruction signature is not the ${ins.issuer}'s`);
   const signed = new Set(opts.signed ?? []);
   if (s.executed.includes(ins.stage_id) || signed.has(ins.stage_id)) illegal(`stage ${ins.stage_id} already executed: replay refused`);
@@ -407,8 +442,10 @@ export function applyOrderStage(s: OrderState, ss: SignedOrderStage): OrderState
   return n;
 }
 
-export function replayOrder(terms: OrderTerms, events: SignedOrderEvent[], stages: { after_event: number; stage: SignedOrderStage }[]): OrderState {
-  let s = newOrder(terms);
+export function replayOrder(
+  terms: OrderTerms, events: SignedOrderEvent[], stages: { after_event: number; stage: SignedOrderStage }[], limits: OrderLimits = {},
+): OrderState {
+  let s = newOrder(terms, limits);
   const pending = [...stages].sort((a, b) => a.stage.instruction.seq - b.stage.instruction.seq);
   const flush = () => { while (pending.length && pending[0].after_event === s.event_seq) s = applyOrderStage(s, pending.shift()!.stage); };
   flush();
