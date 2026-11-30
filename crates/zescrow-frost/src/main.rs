@@ -189,6 +189,9 @@ enum Cmd {
         /// the signer's key package instead.
         #[arg(long, requires = "change_to_group")]
         group_ak: Option<String>,
+        /// main | test | regtest: every address and the change UFVK must be for this network.
+        #[arg(long)]
+        network: Option<String>,
     },
     /// Round 2 from the PCZT itself: read the PCZT once, run every `outputs` check on it, derive
     /// the sighash from those same bytes, and produce this party's signature share only if the
@@ -229,6 +232,9 @@ enum Cmd {
         randomizer: String,
         #[arg(long)]
         out: PathBuf,
+        /// main | test | regtest: every address and the change UFVK must be for this network.
+        #[arg(long)]
+        network: Option<String>,
     },
     /// Coordinator: aggregate shares into one RedPallas spend-auth signature and verify
     /// it against the rerandomized key. Prints the 64-byte signature as hex.
@@ -654,6 +660,42 @@ fn escrow_check(group_ak: &[u8], ufvk: &str, address: &str, network: &str) -> Re
         return Err(eyre!("the escrow address is not an address of this UFVK"));
     }
     Ok(format!("{net:?}"))
+}
+
+/// With `--network`, the payee, every exact payment and the change UFVK must be for that network.
+fn check_network(
+    network: Option<&str>,
+    to: &str,
+    exact: &[String],
+    ufvk: Option<&str>,
+) -> Result<()> {
+    use zcash_address::unified::{Address, Encoding, Ufvk};
+    use zcash_protocol::consensus::NetworkType;
+    let Some(network) = network else { return Ok(()) };
+    let want = match network {
+        "main" => NetworkType::Main,
+        "test" => NetworkType::Test,
+        "regtest" => NetworkType::Regtest,
+        _ => return Err(eyre!("--network must be main, test or regtest")),
+    };
+    let mut addrs = vec![to.to_string()];
+    for e in exact {
+        addrs.push(e.rsplit_once(':').map(|(a, _)| a.to_string()).unwrap_or_default());
+    }
+    for a in &addrs {
+        let (net, _) =
+            Address::decode(a.trim()).map_err(|e| eyre!("not a unified address: {e}"))?;
+        if net != want {
+            return Err(eyre!("refusing: {a} is a {net:?} address, not {network}"));
+        }
+    }
+    if let Some(u) = ufvk {
+        let (net, _) = Ufvk::decode(u.trim()).map_err(|e| eyre!("not a UFVK: {e}"))?;
+        if net != want {
+            return Err(eyre!("refusing: the change UFVK is for {net:?}, not {network}"));
+        }
+    }
+    Ok(())
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(p: &PathBuf) -> Result<T> {
@@ -1353,7 +1395,9 @@ fn main() -> Result<()> {
             change_exact,
             change_min,
             group_ak,
+            network,
         } => {
+            check_network(network.as_deref(), &to, &exact, change_to_group.as_deref())?;
             let bytes = fs::read(&pczt).wrap_err_with(|| format!("reading {}", pczt.display()))?;
             let change = change_policy(change_to_group.as_deref(), change_exact, change_min)?;
             if let (Some(c), Some(ak)) = (&change, group_ak) {
@@ -1378,11 +1422,13 @@ fn main() -> Result<()> {
             package,
             randomizer: r,
             out,
+            network,
         } => {
             let k: PartyKey = read_json(&key)?;
             let n: rp::round1::SigningNonces = read_json(&nonces)?;
             // Nonces are single-use: remove them before anything else can reuse them.
             fs::remove_file(&nonces)?;
+            check_network(network.as_deref(), &to, &exact, change_to_group.as_deref())?;
             let pkg: rp::SigningPackage = read_json(&package)?;
             // The only read of the PCZT: every check and the sighash come from these bytes.
             let bytes = fs::read(&pczt).wrap_err_with(|| format!("reading {}", pczt.display()))?;
@@ -2336,6 +2382,16 @@ mod tests {
         c1.recipient = b1.recipient.clone();
         let err = dkg_round2(&mut a, vec![b1, c1], &expect_all()).err().unwrap();
         assert!(err.to_string().contains("does not verify"), "{err}");
+    }
+
+    #[test]
+    fn network_flag_refuses_addresses_of_another_network() {
+        let to = "utest197jhccyr9h55qx8603krk2ju9zvgnjstuj2uy0x9fsrm9jntdmxrdccl9syffa93d9csf7wew6czml70mryudvetjttza7vuusqckzuz";
+        check_network(Some("test"), to, &[], None).unwrap();
+        let err = check_network(Some("main"), to, &[], None).unwrap_err();
+        assert!(err.to_string().contains("not main"), "{err}");
+        let err = check_network(Some("main"), to, &[format!("{to}:5")], None).unwrap_err();
+        assert!(err.to_string().contains("not main"), "{err}");
     }
 
     #[test]

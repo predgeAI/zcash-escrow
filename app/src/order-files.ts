@@ -25,7 +25,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import {
   DEFAULT_MAX_ORDER_USD_CENTS, ORDER_NETWORK_FEE_BUDGET_ZAT, ORDER_SCHEMA, applyOrderEvent, applyOrderStage, checkOrderStage,
-  newOrder, orderFundingZat, planOrderStage, replayOrder, signOrderEvent, signOrderStage,
+  networkOf, newOrder, orderFundingZat, planOrderStage, replayOrder, signOrderEvent, signOrderStage,
   type Issuer, type OrderEvent, type OrderStageKind, type OrderState, type OrderTerms, type SignedOrderEvent, type SignedOrderStage,
 } from "./milestones.ts";
 import { balance, escrowFromGroup, fmt, minedHeight, waitChain, zip321Uri } from "./escrow.ts";
@@ -81,6 +81,8 @@ export const loadOrderFile = (p: string): OrderFile => {
 
 /** Replay and re-verify every signature in the order log, under this party's own cap. */
 export function orderFileState(o: OrderFile, maxUsdCents = DEFAULT_MAX_ORDER_USD_CENTS): OrderState {
+  const net = networkOf(o.terms.escrow_address);
+  if (net !== NETWORK) throw new Error(`order ${o.terms.order_id} is on ${net}, this run is ${NETWORK} (set ZESCROW_NETWORK=${net})`);
   return replayOrder(o.terms, o.events, o.stages.map((r) => ({ after_event: r.after_event, stage: r.stage })), { max_usd_cents: maxUsdCents });
 }
 
@@ -581,6 +583,7 @@ export function claimNonces(nonces: string): string {
  * stage -> sighash before any share is released, and a second transaction for a stage is refused.
  */
 export function signStage(opts: { order: string; stage: string; pczt: string; key: string; packages: string[]; dir: string; maxUsdCents: number; coordinator: boolean; allowMainnet?: boolean; replace?: { expiredSighash: string; chainHeight: number } } & SignerPriceCheck): string[] {
+  needMainnetFlag(!!opts.allowMainnet);
   needReference(opts);
   const o = loadOrderFile(opts.order);
   const ss = readJson<SignedOrderStage>(opts.stage);
@@ -765,7 +768,7 @@ export const ORDER_USAGE = `order commands (each party runs only its own; ZESCRO
   policy    order build --dir <d> --stage <stage.json> [--allow-mainnet]
   signer    order commit --key <party.key.json> --dir <d> --order <order.json> --stage <stage.json> --pczt <p>   (just in time; or --count <n> for a pool)
   policy    order package --dir <d> --stage <stage.json> --pczt <p> --commits <a.commit.json> <b.commit.json>
-  signer    order sign --order <order.json> --stage <stage.json> --pczt <p> --key <party.key.json> --packages <package.json>... --dir <d> [--coordinator]
+  signer    order sign --order <order.json> --stage <stage.json> --pczt <p> --key <party.key.json> --packages <package.json>... --dir <d> [--coordinator] [--allow-mainnet]
   policy    order finish --dir <d> --stage <stage.json> --pczt <p> --shares <a.sigshare.json> <b.sigshare.json> [--allow-mainnet]
   commit and sign take --reference-price-usd <your own ZEC/USD price> (mandatory on mainnet) and --max-stage-zat <n>
   every command that reads an order takes --max-order-usd <n> (default 200)`;
@@ -819,13 +822,14 @@ export async function orderCli(argv: string[]) {
     case "build":
       return void (await buildStage(one("dir"), one("stage"), max, allow));
     case "commit":
+      if (f.stage) needMainnetFlag(allow);
       return void commitPool(one("key"), one("dir"), Number(one("count", "1")),
         f.stage ? { order: one("order"), stage: one("stage"), pczt: one("pczt"), maxUsdCents: max, referenceMicros: refMicros(), maxStageZat: maxStageZat() } : undefined);
     case "package":
       return void makePackages(one("dir"), one("stage"), one("pczt"), f.commits ?? [], max);
     case "sign":
       return void signStage({ order: one("order"), stage: one("stage"), pczt: one("pczt"), key: one("key"), packages: f.packages ?? [], dir: one("dir"), maxUsdCents: max, coordinator: !!f.coordinator, referenceMicros: refMicros(), maxStageZat: maxStageZat(),
-        replace: f["expired-sighash"] ? { expiredSighash: one("expired-sighash"), chainHeight: Number(one("chain-height")) } : undefined });
+        allowMainnet: allow, replace: f["expired-sighash"] ? { expiredSighash: one("expired-sighash"), chainHeight: Number(one("chain-height")) } : undefined });
     case "finish":
       return void (await finishStage(one("dir"), one("stage"), one("pczt"), f.shares ?? [], max, allow));
     default:
