@@ -142,3 +142,14 @@ test("M2: an event names its terms hash and network; one signed for other terms 
   tampered.envelope.network = "main";
   assert.throws(() => applyOrderEvent(s, tampered), /network main/);
 });
+
+test("M3: after acceptance, payable milestones cannot be disputed or refunded", () => {
+  let s = funded();
+  s = ev(s, { type: "preview_delivered", evidence_sha256: H, note: "p" });
+  s = ev(s, { type: "accepted", evidence_sha256: H, note: "ok" });
+  assert.equal(s.shares.acceptance, "payable");
+  assert.throws(() => ev(s, { type: "dispute_opened", by: "buyer", reason: "changed my mind" }, "arbiter"), /no locked milestone/);
+  assert.throws(() => ev(s, { type: "dispute_opened", by: "buyer", reason: "changed my mind" }), /no locked milestone/);
+  // The preview payout is still payable to the seller.
+  assert.equal(stage(s, "preview_payout").ss.instruction.payments[0].party, "seller");
+});

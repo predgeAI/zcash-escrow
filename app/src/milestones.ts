@@ -268,6 +268,8 @@ export function applyOrderEvent(state: OrderState, se: SignedOrderEvent): OrderS
       if (s.status !== "funded") illegal("nothing to dispute before funding");
       if (s.disputed) illegal("dispute already open");
       if (MILESTONES.every((m) => settled(s.shares[m]))) illegal("nothing left in escrow to dispute");
+      // After the client's acceptance, payable milestones are the seller's: only locked ones can still be refunded.
+      if (s.accepted && !MILESTONES.some((m) => s.shares[m] === "locked")) illegal("the client accepted: no locked milestone is left to dispute");
       s.disputed = true;
       break;
     case "escrow_verified": {
@@ -363,7 +365,8 @@ export function planOrderStage(s: OrderState, req: OrderStageRequest): OrderStag
   let shares: Milestone[];
   let party: "seller" | "buyer";
   if (req.stage === "refund") {
-    shares = MILESTONES.filter((m) => !settled(s.shares[m]));
+    // Before acceptance every unpaid milestone is refundable; after it, only locked ones.
+    shares = MILESTONES.filter((m) => !settled(s.shares[m]) && (!s.accepted || s.shares[m] === "locked"));
     if (shares.length === 0) illegal("nothing left to refund");
     if (!s.refund_due) illegal("a refund needs the arbiter's refund decision");
     party = "buyer";

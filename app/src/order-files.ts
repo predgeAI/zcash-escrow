@@ -161,7 +161,7 @@ export function createOrderFile(dir: string, cfg: OrderConfig, opts: { group: st
     split: cfg.split ?? { preview: 2_500, acceptance: 7_500 },
     definitions: cfg.definitions ?? {
       preview: "preview delivered: the seller sends the client a working preview link",
-      acceptance: "accepted: the client confirms in writing that the final work matches the spec",
+      acceptance: "accepted: the client confirms in writing that the final work matches the spec; once accepted, a payable milestone can no longer be disputed or refunded",
     },
     seller_address: cfg.seller_address, buyer_refund_address: cfg.buyer_refund_address, reserve_address: cfg.reserve_address,
     escrow_address: g.address, escrow_ufvk: g.ufvk, group_ak: g.ak,
