@@ -96,7 +96,7 @@ const EVENT_ISSUERS: Record<OrderEvent["type"], Issuer[]> = {
   // The arbiter may record a dispute the client raised when the operator (often the seller) does not.
   dispute_opened: ["operator", "arbiter"],
   dispute_resolved: ["arbiter"],
-  escrow_verified: ["operator", "arbiter"],
+  escrow_verified: ["operator", "arbiter", "policy"],
   deposit_rejected: ["policy", "arbiter"],
 };
 

@@ -99,3 +99,27 @@ test("M5: the funding is one note of exactly the requested amount; anything else
   assert.equal(classifyDeposit([{ ...notes[0], memo: "other" }], 5_030_000, "m", false), "wrong memo");
   assert.equal(classifyDeposit([], 5_030_000, "m", false), "unfunded");
 });
+
+test("N1: the terms' event keys must be the keys that signed the DKG round-1 files", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { BIN } = await import("./tools.ts");
+  const { newEventKey, checkTermsAgainstGroup } = await import("./order-files.ts");
+  const d = mkdtempSync(join(tmpdir(), "n1-"));
+  const parties = ["operator", "policy", "arbiter"];
+  const pub: Record<string, string> = {};
+  const zf = (args: string[]) => { const r = spawnSync(BIN.frost, args, { encoding: "utf8" }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout; };
+  for (const p of parties) {
+    pub[p] = newEventKey(join(d, p, "ev.pem"));
+    zf(["dkg-start", "--order", "N1", "--party", p, "--state", join(d, p, "st.json"), "--out", join(d, `${p}.dkg1.json`), "--event-key", join(d, p, "ev.pem")]);
+  }
+  const expect = parties.map((p) => `${p}=${pub[p]}`);
+  for (const p of parties) zf(["dkg-round2", "--state", join(d, p, "st.json"), "--round1", ...parties.filter((x) => x !== p).map((x) => join(d, `${x}.dkg1.json`)), "--expect-key", ...expect, "--out-dir", join(d, "r2")]);
+  for (const p of parties) zf(["dkg-finish", "--state", join(d, p, "st.json"), "--round2", ...parties.filter((x) => x !== p).map((x) => join(d, "r2", `${x}-to-${p}.dkg2.json`)), "--key-out", join(d, p, "key.json"), "--group-out", join(d, p, "group.json")]);
+  const g = JSON.parse((await import("node:fs")).readFileSync(join(d, "operator", "group.json"), "utf8"));
+  const ak = zf(["ak", "--group", join(d, "operator", "group.json")]).trim();
+  const t = { ...terms, group_ak: ak, dkg_transcript: g.dkg_transcript, operator_pubkey: pub.operator, arbiter_pubkey: pub.arbiter, policy_pubkey: pub.policy };
+  checkTermsAgainstGroup(t, join(d, "operator", "group.json"));
+  // Predge puts another arbiter key into the terms: every signer's check refuses.
+  assert.throws(() => checkTermsAgainstGroup({ ...t, arbiter_pubkey: op.pubHex }, join(d, "operator", "group.json")), /arbiter key .* is not the key that signed/);
+  assert.throws(() => checkTermsAgainstGroup({ ...t, policy_pubkey: undefined }, join(d, "operator", "group.json")), /policy key/);
+});

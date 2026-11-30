@@ -274,6 +274,9 @@ struct Group {
     /// DKG transcript hash (absent for trusted-dealer keys).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dkg_transcript: Option<String>,
+    /// DKG: each party's Ed25519 event public key, as verified on its signed round-1 file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    event_keys: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -619,6 +622,17 @@ fn dkg_finish(state: &DkgState, msgs: Vec<DkgRound2>) -> Result<(PartyKey, Group
             parties,
             public_key_package,
             dkg_transcript: Some(dkg_transcript(state)?),
+            event_keys: Some(
+                state
+                    .parties
+                    .iter()
+                    .map(|n| {
+                        let r =
+                            if *n == state.party { &state.own_round1 } else { &state.round1[n] };
+                        (n.clone(), r.event_pubkey.clone())
+                    })
+                    .collect(),
+            ),
         },
     ))
 }
@@ -1274,7 +1288,13 @@ fn main() -> Result<()> {
             }
             write_json(
                 &out.join("group.json"),
-                &Group { threshold: 2, parties, public_key_package: pubkeys, dkg_transcript: None },
+                &Group {
+                    threshold: 2,
+                    parties,
+                    public_key_package: pubkeys,
+                    dkg_transcript: None,
+                    event_keys: None,
+                },
             )?;
             println!("wrote 3 key packages and group.json to {}", out.display());
         }
@@ -2287,6 +2307,8 @@ mod tests {
         let out = dkg_all("OP-dkg-test");
         let ak = |g: &Group| g.public_key_package.verifying_key().serialize().unwrap();
         assert!(out.iter().all(|(_, g, t)| ak(g) == ak(&out[0].1) && *t == out[0].2));
+        // Every party's group.json binds the same event keys, from the verified round-1 files.
+        assert!(out.iter().all(|(_, g, _)| g.event_keys == Some(expect_all())));
         assert_eq!(
             out.iter().map(|(k, _, _)| k.party.as_str()).collect::<Vec<_>>(),
             ["operator", "policy", "arbiter"]

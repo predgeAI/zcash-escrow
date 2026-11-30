@@ -25,7 +25,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import {
   DEFAULT_MAX_ORDER_USD_CENTS, ORDER_NETWORK_FEE_BUDGET_ZAT, ORDER_SCHEMA, applyOrderEvent, applyOrderStage, checkOrderStage,
-  networkOf, newOrder, orderFundingZat, planOrderStage, replayOrder, signOrderEvent, signOrderStage,
+  issuerKey, networkOf, newOrder, orderFundingZat, planOrderStage, replayOrder, signOrderEvent, signOrderStage,
   type Issuer, type OrderEvent, type OrderStageKind, type OrderState, type OrderTerms, type SignedOrderEvent, type SignedOrderStage,
 } from "./milestones.ts";
 import { balance, escrowFromGroup, fmt, minedHeight, waitChain, zip321Uri } from "./escrow.ts";
@@ -337,9 +337,10 @@ function buildEvent(a: EventArgs): OrderEvent {
 }
 
 /** Sign the next event on this party's own copy of the order; writes event-<seq>-<type>.json. */
-export function signEventFile(orderPath: string, keyPath: string, issuer: Issuer, a: EventArgs, outDir: string, maxUsdCents: number): string {
+export function signEventFile(orderPath: string, keyPath: string, issuer: Issuer, a: EventArgs, outDir: string, maxUsdCents: number, groupFile?: string): string {
   const o = loadOrderFile(orderPath);
-  const st = orderFileState(o, maxUsdCents);
+  if (!groupFile && (MAINNET || o.terms.dkg_transcript)) throw new Error("give --group <your group.json>: the terms are checked against your own DKG first");
+  const st = groupFile ? signerOrderState(o, maxUsdCents, groupFile) : orderFileState(o, maxUsdCents);
   const se = signOrderEvent(st, buildEvent(a), issuer, eventKey(keyPath));
   const next = applyOrderEvent(st, se);
   const out = join(outDir, `event-${se.envelope.seq}-${a.type}.json`);
@@ -468,7 +469,7 @@ const keyInfo = (keyPath: string) => readJson<KeyFile>(keyPath);
  * the PCZT on its own copy of the order and makes one commitment per spend of that PCZT, so no
  * nonce waits on disk longer than one payout. Without `stage`: a pool of `count` commitments.
  */
-export function commitPool(keyPath: string, dir: string, count: number, stage?: { order: string; stage: string; pczt: string; maxUsdCents: number } & SignerPriceCheck): string[] {
+export function commitPool(keyPath: string, dir: string, count: number, stage?: { order: string; stage: string; pczt: string; maxUsdCents: number; eventKey?: string } & SignerPriceCheck): string[] {
   const { party } = keyInfo(keyPath);
   let n = count;
   let tag = "";
@@ -476,6 +477,7 @@ export function commitPool(keyPath: string, dir: string, count: number, stage?: 
     const o = loadOrderFile(stage.order);
     const ss = readJson<SignedOrderStage>(stage.stage);
     needReference(stage);
+    signerPreconditions(o, stage.maxUsdCents, { key: keyPath, dir, eventKey: stage.eventKey });
     const { check } = checkStage(o, ss, stage.pczt, { ...stage, coordinator: false });
     say(`${party}: order ${o.terms.order_id}`);
     describe(o, ss, check);
@@ -582,12 +584,13 @@ export function claimNonces(nonces: string): string {
  * The nonces are claimed atomically (renamed to .inuse); the ledger next to the key share records
  * stage -> sighash before any share is released, and a second transaction for a stage is refused.
  */
-export function signStage(opts: { order: string; stage: string; pczt: string; key: string; packages: string[]; dir: string; maxUsdCents: number; coordinator: boolean; allowMainnet?: boolean; replace?: { expiredSighash: string; chainHeight: number } } & SignerPriceCheck): string[] {
+export function signStage(opts: { order: string; stage: string; pczt: string; key: string; packages: string[]; dir: string; maxUsdCents: number; coordinator: boolean; allowMainnet?: boolean; replace?: { expiredSighash: string; chainHeight: number }; eventKey?: string } & SignerPriceCheck): string[] {
   needMainnetFlag(!!opts.allowMainnet);
   needReference(opts);
   const o = loadOrderFile(opts.order);
   const ss = readJson<SignedOrderStage>(opts.stage);
   const me = keyInfo(opts.key);
+  signerPreconditions(o, opts.maxUsdCents, opts);
   const { expect, check } = checkStage(o, ss, opts.pczt, { ...opts });
   say(`${me.party}: order ${o.terms.order_id}`);
   describe(o, ss, check);
@@ -625,6 +628,20 @@ export function signStage(opts: { order: string; stage: string; pczt: string; ke
   }
   say(`  signed: send ${out.map((f) => basename(f)).join(", ")}`);
   return out;
+}
+
+/**
+ * Before a signer commits or signs: its own group.json matches the terms (group key, transcript,
+ * every role's event key), and this signer itself signed escrow_verified for these terms with the
+ * event key it gives here (--event-key), so it signs only for an escrow it checked itself.
+ */
+function signerPreconditions(o: OrderFile, maxUsdCents: number, opts: { key: string; dir: string; eventKey?: string }) {
+  const role = keyInfo(opts.key).party as Issuer;
+  signerOrderState(o, maxUsdCents, groupFor(opts));
+  if (!opts.eventKey) throw new Error(`give --event-key <your ${role} event key>: you sign only for an escrow you verified with it`);
+  const pub = eventKey(opts.eventKey).pubHex;
+  const mine = o.events.find((e) => e.envelope.event.type === "escrow_verified" && e.envelope.issuer === role && e.envelope.issuer_pubkey === pub);
+  if (!mine) throw new Error(`no escrow_verified signed by the ${role} with ${pub.slice(0, 16)}… in this order: run order verify-escrow first`);
 }
 
 function groupFor(opts: { key: string; dir: string }): string {
@@ -689,6 +706,33 @@ export async function finishStage(dir: string, stagePath: string, pczt: string, 
 /** The network name zescrow-frost escrow-check expects for this run. */
 const escrowNet = () => (NETWORK === "regtest" ? "regtest" : MAINNET ? "main" : "test");
 
+interface GroupInfo { dkg_transcript?: string; event_keys?: Record<string, string> }
+
+/**
+ * A signer's own group.json against the terms: the group key, the DKG transcript and, for a DKG
+ * group, each role's event key exactly as verified on its signed round-1 file. So the keys that
+ * sign events and instructions are the keys whose holders ran this DKG.
+ */
+export function checkTermsAgainstGroup(t: OrderTerms, groupFile: string) {
+  const ak = frost(["ak", "--group", groupFile]).trim();
+  if (ak !== t.group_ak) throw new Error(`your group.json has group key ${ak}; the terms name ${t.group_ak}: stop`);
+  const g = readJson<GroupInfo>(groupFile);
+  if ((g.dkg_transcript ?? null) !== (t.dkg_transcript ?? null)) throw new Error(`your DKG transcript ${g.dkg_transcript} is not the terms' ${t.dkg_transcript}: stop`);
+  if (!g.event_keys) {
+    if (MAINNET || t.dkg_transcript) throw new Error("your group.json has no DKG event keys (re-run dkg-finish with this version): stop");
+    return;
+  }
+  const roles: [string, string | undefined][] = [["operator", t.operator_pubkey], ["arbiter", t.arbiter_pubkey], ["policy", t.policy_pubkey]];
+  for (const [role, key] of roles)
+    if (g.event_keys[role] !== key) throw new Error(`the terms' ${role} key ${key} is not the key that signed the ${role}'s DKG round-1 file (${g.event_keys[role]}): stop`);
+}
+
+/** The order state a signer acts on: its own group.json checked against the terms first. */
+export function signerOrderState(o: OrderFile, maxUsdCents: number, groupFile: string): OrderState {
+  checkTermsAgainstGroup(o.terms, groupFile);
+  return orderFileState(o, maxUsdCents);
+}
+
 /**
  * Operator or arbiter, before funding: check on this machine that the order's escrow belongs to
  * the group this party's own DKG produced (group key, DKG transcript, address and UFVK, on this
@@ -697,11 +741,10 @@ const escrowNet = () => (NETWORK === "regtest" ? "regtest" : MAINNET ? "main" : 
 export function verifyEscrow(orderPath: string, groupFile: string, keyPath: string, issuer: Issuer, outDir: string, maxUsdCents: number): string {
   const o = loadOrderFile(orderPath);
   const t = o.terms;
-  const st = orderFileState(o, maxUsdCents);
-  const ak = frost(["ak", "--group", groupFile]).trim();
-  if (ak !== t.group_ak) throw new Error(`your group.json has group key ${ak}; the terms name ${t.group_ak}: do not fund`);
-  const transcript = readJson<{ dkg_transcript?: string }>(groupFile).dkg_transcript ?? null;
-  if (transcript !== (t.dkg_transcript ?? null)) throw new Error(`your DKG transcript ${transcript} is not the terms' ${t.dkg_transcript}: do not fund`);
+  const st = signerOrderState(o, maxUsdCents, groupFile);
+  const ak = t.group_ak;
+  const transcript = t.dkg_transcript ?? null;
+  if (issuerKey(t, issuer) !== eventKey(keyPath).pubHex) throw new Error(`--key is not the ${issuer}'s event key in the terms`);
   say(frost(["escrow-check", "--group", groupFile, "--ufvk", t.escrow_ufvk, "--address", t.escrow_address, "--network", escrowNet()]).trim());
   const se = signOrderEvent(st, { type: "escrow_verified", terms_sha256: st.terms_sha256, group_ak: ak, dkg_transcript: transcript, escrow_address: t.escrow_address, escrow_ufvk: t.escrow_ufvk }, issuer, eventKey(keyPath));
   applyOrderEvent(st, se);
@@ -830,7 +873,7 @@ export async function orderCli(argv: string[]) {
       return void signEventFile(one("order"), one("key"), as, {
         type: one("type") as OrderEvent["type"], evidence: f.evidence?.[0], evidenceText: f["evidence-text"]?.join(" "), note: f.note?.join(" "),
         by: f.by?.[0] as "buyer" | "seller" | undefined, reason: f.reason, decision: f.decision?.[0] as EventArgs["decision"],
-      }, one("out-dir", dirname(one("order"))), max);
+      }, one("out-dir", dirname(one("order"))), max, f.group?.[0]);
     }
     case "reject-deposit":
       return void rejectDeposit(one("dir"), one("key"), (f.as?.[0] ?? "policy") as Issuer, one("reason"), max, allow);
@@ -846,12 +889,12 @@ export async function orderCli(argv: string[]) {
     case "commit":
       if (f.stage) needMainnetFlag(allow);
       return void commitPool(one("key"), one("dir"), Number(one("count", "1")),
-        f.stage ? { order: one("order"), stage: one("stage"), pczt: one("pczt"), maxUsdCents: max, referenceMicros: refMicros(), maxStageZat: maxStageZat() } : undefined);
+        f.stage ? { order: one("order"), stage: one("stage"), pczt: one("pczt"), maxUsdCents: max, referenceMicros: refMicros(), maxStageZat: maxStageZat(), eventKey: f["event-key"]?.[0] } : undefined);
     case "package":
       return void makePackages(one("dir"), one("stage"), one("pczt"), f.commits ?? [], max);
     case "sign":
       return void signStage({ order: one("order"), stage: one("stage"), pczt: one("pczt"), key: one("key"), packages: f.packages ?? [], dir: one("dir"), maxUsdCents: max, coordinator: !!f.coordinator, referenceMicros: refMicros(), maxStageZat: maxStageZat(),
-        allowMainnet: allow, replace: f["expired-sighash"] ? { expiredSighash: one("expired-sighash"), chainHeight: Number(one("chain-height")) } : undefined });
+        allowMainnet: allow, eventKey: f["event-key"]?.[0], replace: f["expired-sighash"] ? { expiredSighash: one("expired-sighash"), chainHeight: Number(one("chain-height")) } : undefined });
     case "finish":
       return void (await finishStage(one("dir"), one("stage"), one("pczt"), f.shares ?? [], max, allow));
     default:
