@@ -600,7 +600,14 @@ fn dkg_finish(state: &DkgState, msgs: Vec<DkgRound2>) -> Result<(PartyKey, Group
         state.round1.values().map(|r| (r.identifier, r.package.clone())).collect();
     // part3 checks every received secret share against its sender's round-1 commitment.
     let (key_package, public_key_package) =
-        rp::keys::dkg::part3(secret2, &round1, &round2).map_err(|e| eyre!("DKG failed: {e:?}"))?;
+        rp::keys::dkg::part3(secret2, &round1, &round2).map_err(|e| match e {
+            // Name the party whose share does not match its own round-1 commitment.
+            rp::Error::InvalidSecretShare { culprit: Some(id) } => {
+                let who = state.round1.values().find(|r| r.identifier == id).map(|r| r.party.clone());
+                eyre!("DKG failed: the share from {} does not match its round-1 commitment; stop and redo the DKG", who.unwrap_or_else(|| format!("{id:?}")))
+            }
+            e => eyre!("DKG failed: {e:?}"),
+        })?;
     let mut parties = BTreeMap::new();
     for name in &state.parties {
         parties.insert(name.clone(), party_identifier(&state.parties, name)?);
@@ -2359,7 +2366,7 @@ mod tests {
         let mut right_c = to_a(&from_c);
         right_c.from = "policy".into();
         let err = dkg_finish(&a, vec![wrong, right_c]).err().unwrap();
-        assert!(err.to_string().contains("DKG failed"), "{err}");
+        assert!(err.to_string().contains("DKG failed: the share from"), "{err}");
         // A round-2 file for someone else does not open.
         let for_c = from_b.iter().find(|m| m.to == "arbiter").unwrap();
         let mut redirected = DkgRound2 {
