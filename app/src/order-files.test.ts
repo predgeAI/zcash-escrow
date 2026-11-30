@@ -9,7 +9,8 @@ import {
   ORDER_NETWORK_FEE_BUDGET_ZAT, ORDER_SCHEMA, applyOrderEvent, newOrder, orderFundingZat, planOrderStage, signOrderEvent, signOrderStage,
   type OrderTerms,
 } from "./milestones.ts";
-import { ORDER_FILE_SCHEMA, checkStageAmounts, medianQuote, type OrderFile } from "./order-files.ts";
+import { ORDER_FILE_SCHEMA, checkStageAmounts, claimNonces, claimStage, medianQuote, readLedger, type OrderFile } from "./order-files.ts";
+import { existsSync, writeFileSync } from "node:fs";
 
 const dir = mkdtempSync(join(tmpdir(), "of-"));
 const op = loadArbiterKey(join(dir, "op.pem"));
@@ -48,4 +49,20 @@ test("H2: median quotes from named exchanges", () => {
   assert.equal(mq.quote.sources.length, 3);
   assert.throws(() => medianQuote(qPath, ["kraken=41", "kraken=42", "x=40"]), /twice/);
   assert.throws(() => medianQuote(qPath, ["kraken"]), /exchange>=<usd>/);
+});
+
+test("M4: the ledger pins one sighash per stage; nonces are claimed once", () => {
+  const key = join(dir, "operator.key.json");
+  claimStage(key, "OF-test/1-preview_payout", "aa", 4_700_040);
+  claimStage(key, "OF-test/1-preview_payout", "aa", 4_700_040); // another spend of the same transaction
+  assert.throws(() => claimStage(key, "OF-test/1-preview_payout", "bb", 4_700_100), /already signed for sighash aa/);
+  // Only after the first transaction has expired, and only by naming it.
+  assert.throws(() => claimStage(key, "OF-test/1-preview_payout", "bb", 4_700_100, { expiredSighash: "aa", chainHeight: 4_700_040 }), /already signed/);
+  claimStage(key, "OF-test/1-preview_payout", "bb", 4_700_100, { expiredSighash: "aa", chainHeight: 4_700_041 });
+  assert.equal(readLedger(key)["OF-test/1-preview_payout"].sighash, "bb");
+  const n = join(dir, "n1.json");
+  writeFileSync(n, "{}");
+  const inuse = claimNonces(n);
+  assert.ok(existsSync(inuse) && !existsSync(n));
+  assert.throws(() => claimNonces(n), /already used or are in use/);
 });

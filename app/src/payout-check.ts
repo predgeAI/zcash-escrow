@@ -38,6 +38,8 @@ export interface PayoutCheck {
   sighash: string;
   /** `alpha` of every spend, hex. */
   alphas: string[];
+  /** Block height after which the transaction can no longer be mined. */
+  expiry_height?: number;
 }
 
 /** What the signer requires of the payout. */

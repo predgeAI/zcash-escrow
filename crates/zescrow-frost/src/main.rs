@@ -823,6 +823,8 @@ struct Checked {
     sighash: String,
     /// `alpha` of every real (non-zero-value) spend, hex: the spends the FROST group signs.
     alphas: Vec<String>,
+    /// Block height after which the transaction can no longer be mined.
+    expiry_height: u32,
 }
 
 /// ZIP 317: marginal fee per logical action, and the grace number of actions.
@@ -1095,6 +1097,7 @@ fn check_pczt(pczt_bytes: &[u8], policy: &Policy) -> Result<Checked> {
         }
     }
 
+    let expiry_height = *pczt.global().expiry_height();
     let signer = pczt::roles::signer::Signer::new(pczt)
         .map_err(|e| eyre!("cannot derive sighash: {e:?}"))?;
     Ok(Checked {
@@ -1103,6 +1106,7 @@ fn check_pczt(pczt_bytes: &[u8], policy: &Policy) -> Result<Checked> {
         actions,
         sighash: hex::encode(signer.shielded_sighash()),
         alphas,
+        expiry_height,
     })
 }
 

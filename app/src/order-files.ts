@@ -459,22 +459,68 @@ function renameUsed(f: string) {
   if (existsSync(f)) renameSync(f, join(used, basename(f)));
 }
 
-const ledgerPath = (dir: string) => join(dir, "signed-stages.json");
-const signedStages = (dir: string): string[] => (existsSync(ledgerPath(dir)) ? readJson<string[]>(ledgerPath(dir)) : []);
+/** One entry per stage this key share signed: the only sighash it may sign for that stage. */
+export interface LedgerEntry { sighash: string; expiry_height?: number; at: string }
+export type Ledger = Record<string, LedgerEntry>;
+/** The ledger sits at a fixed path next to the key share, whatever directory a command is run with. */
+export const ledgerPath = (keyPath: string) => join(dirname(keyPath), "signed-stages.json");
+export function readLedger(keyPath: string): Ledger {
+  const p = ledgerPath(keyPath);
+  if (!existsSync(p)) return {};
+  const l = readJson<Ledger | string[]>(p);
+  // Older ledgers listed stage ids only: any sighash for those stages is refused.
+  return Array.isArray(l) ? Object.fromEntries(l.map((id) => [id, { sighash: "unknown", at: "" }])) : l;
+}
+function writeLedger(keyPath: string, l: Ledger) {
+  const p = ledgerPath(keyPath);
+  const tmp = `${p}.tmp-${process.pid}`;
+  writeFileSync(tmp, JSON.stringify(l, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+  renameSync(tmp, p);
+}
+
+/**
+ * Record (stage -> sighash) before any share for it is released. The same sighash may be signed
+ * again (another spend of the same transaction); a different one only replaces an entry whose
+ * transaction has expired: the signer gives the old sighash and a chain height it looked up
+ * itself that is past that transaction's expiry height.
+ */
+export function claimStage(keyPath: string, stageId: string, sighash: string, expiryHeight: number | undefined, replace?: { expiredSighash: string; chainHeight: number }): void {
+  const l = readLedger(keyPath);
+  const old = l[stageId];
+  if (old && old.sighash !== sighash) {
+    const expired = replace && replace.expiredSighash === old.sighash && old.expiry_height !== undefined && replace.chainHeight > old.expiry_height;
+    if (!expired)
+      throw new Error(`stage ${stageId} was already signed for sighash ${old.sighash}${old.expiry_height !== undefined ? ` (expires after height ${old.expiry_height})` : ""}: refusing a second transaction for the same stage` +
+        " (once the first has expired, pass --expired-sighash <old> --chain-height <current height from a block explorer>)");
+  }
+  l[stageId] = { sighash, expiry_height: expiryHeight, at: new Date().toISOString() };
+  writeLedger(keyPath, l);
+}
+
+/** Take the nonces file for a commitment atomically: only one signing run can ever get it. */
+export function claimNonces(nonces: string): string {
+  const inuse = `${nonces}.inuse`;
+  try {
+    renameSync(nonces, inuse);
+  } catch {
+    throw new Error(`the nonces for ${basename(nonces, ".json")} were already used or are in use: ask for a package with a fresh commitment`);
+  }
+  return inuse;
+}
 
 /**
  * Any signer, on its own machine with its own share: check the stage and the PCZT against its own
  * copy of the order, then produce one signature share per package with `zescrow-frost sign-pczt`.
  * The nonces are found by matching this party's commitment inside the package, and are deleted.
- * A stage this signer already signed is refused (ledger in <dir>/signed-stages.json).
+ * The nonces are claimed atomically (renamed to .inuse); the ledger next to the key share records
+ * stage -> sighash before any share is released, and a second transaction for a stage is refused.
  */
-export function signStage(opts: { order: string; stage: string; pczt: string; key: string; packages: string[]; dir: string; maxUsdCents: number; coordinator: boolean; allowMainnet?: boolean } & SignerPriceCheck): string[] {
+export function signStage(opts: { order: string; stage: string; pczt: string; key: string; packages: string[]; dir: string; maxUsdCents: number; coordinator: boolean; allowMainnet?: boolean; replace?: { expiredSighash: string; chainHeight: number } } & SignerPriceCheck): string[] {
   needReference(opts);
   const o = loadOrderFile(opts.order);
   const ss = readJson<SignedOrderStage>(opts.stage);
   const me = keyInfo(opts.key);
-  const ledger = signedStages(opts.dir);
-  const { expect, check } = checkStage(o, ss, opts.pczt, { ...opts, signed: ledger });
+  const { expect, check } = checkStage(o, ss, opts.pczt, { ...opts });
   say(`${me.party}: order ${o.terms.order_id}`);
   describe(o, ss, check);
   const groupAk = frost(["ak", "--group", groupFor(opts)]).trim();
@@ -482,6 +528,8 @@ export function signStage(opts: { order: string; stage: string; pczt: string; ke
   const mine = readdirSync(opts.dir).filter((f) => f.startsWith(`${me.party}-`) && f.endsWith(".commit.json")).map((f) => join(opts.dir, f));
   const used = join(opts.dir, "used");
   if (existsSync(used)) mine.push(...readdirSync(used).filter((f) => f.startsWith(`${me.party}-`) && f.endsWith(".commit.json")).map((f) => join(used, f)));
+  // The ledger entry is written before any share leaves this machine.
+  claimStage(opts.key, ss.instruction.stage_id, check.sighash, check.expiry_height, opts.replace);
   const out: string[] = [];
   for (const pk of opts.packages) {
     const p = readJson<{ schema: string; stage_id: string; sighash: string; alpha: string; package: { signing_commitments: Record<string, unknown> } }>(pk);
@@ -492,8 +540,7 @@ export function signStage(opts: { order: string; stage: string; pczt: string; ke
     const commitFile = mine.find((f) => canonical(readJson<{ commitments: unknown }>(f).commitments) === canonical(myCommit));
     if (!commitFile) throw new Error(`${pk} uses a commitment of the ${me.party} that is not in ${opts.dir}`);
     const id = basename(commitFile).slice(me.party.length + 1, -".commit.json".length);
-    const nonces = join(opts.dir, "nonces", `${id}.json`);
-    if (!existsSync(nonces)) throw new Error(`the nonces for commitment ${id} were already used: ask for a package with a fresh commitment`);
+    const nonces = claimNonces(join(opts.dir, "nonces", `${id}.json`));
     const tmpPkg = join(opts.dir, `.pkg-${id}.json`);
     const tmpShare = join(opts.dir, `.share-${id}.json`);
     writeJson(tmpPkg, p.package);
@@ -508,7 +555,6 @@ export function signStage(opts: { order: string; stage: string; pczt: string; ke
     renameUsed(commitFile);
     out.push(share);
   }
-  if (!ledger.includes(ss.instruction.stage_id)) writeJson(ledgerPath(opts.dir), [...ledger, ss.instruction.stage_id]);
   say(`  signed: send ${out.map((f) => basename(f)).join(", ")}`);
   return out;
 }
@@ -710,7 +756,8 @@ export async function orderCli(argv: string[]) {
     case "package":
       return void makePackages(one("dir"), one("stage"), one("pczt"), f.commits ?? [], max);
     case "sign":
-      return void signStage({ order: one("order"), stage: one("stage"), pczt: one("pczt"), key: one("key"), packages: f.packages ?? [], dir: one("dir"), maxUsdCents: max, coordinator: !!f.coordinator, referenceMicros: refMicros(), maxStageZat: maxStageZat() });
+      return void signStage({ order: one("order"), stage: one("stage"), pczt: one("pczt"), key: one("key"), packages: f.packages ?? [], dir: one("dir"), maxUsdCents: max, coordinator: !!f.coordinator, referenceMicros: refMicros(), maxStageZat: maxStageZat(),
+        replace: f["expired-sighash"] ? { expiredSighash: one("expired-sighash"), chainHeight: Number(one("chain-height")) } : undefined });
     case "finish":
       return void (await finishStage(one("dir"), one("stage"), one("pczt"), f.shares ?? [], max, allow));
     default:
