@@ -123,7 +123,7 @@ if [ "$KIND" = C ]; then
   send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
   payout return_deposit arbiter "$AR"
   step "summary"
-  z order show --order "$OD/order.json"
+  z order show --order "$OD/order.json" --wallet "$OD/wallet"
   echo "run directory: $RUN"
   exit 0
 fi
@@ -164,5 +164,5 @@ else
 fi
 
 step "summary"
-z order show --order "$OD/order.json"
+z order show --order "$OD/order.json" --wallet "$OD/wallet"
 echo "run directory: $RUN"

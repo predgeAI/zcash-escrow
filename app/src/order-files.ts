@@ -713,7 +713,27 @@ export function verifyEscrow(orderPath: string, groupFile: string, keyPath: stri
 
 // ---------- anyone: inspect ----------
 
-export function showOrder(orderPath: string, maxUsdCents: number, groupFile?: string) {
+/**
+ * With this party's own view-only wallet of the escrow (`zcash-devtool wallet init-fvk` with the
+ * terms' UFVK): every recorded transaction (deposit and stages) is mined at the recorded height,
+ * and the escrow holds what the order state says.
+ */
+export function checkOnChain(o: OrderFile, st: OrderState, wallet: string) {
+  const b = balance(wallet);
+  const txs: { what: string; txid: string; height?: number }[] = [];
+  for (const e of o.events) if (e.envelope.event.type === "funded" && e.envelope.event.fund_txid) txs.push({ what: "deposit", txid: e.envelope.event.fund_txid });
+  for (const r of o.stages) txs.push({ what: r.stage.instruction.stage_id, txid: r.txid, height: r.height });
+  for (const x of txs) {
+    const h = minedHeight(wallet, x.txid);
+    if (h === undefined) throw new Error(`${x.what}: tx ${x.txid} is not mined in this escrow's view-only wallet`);
+    if (x.height !== undefined && h !== x.height) throw new Error(`${x.what}: tx ${x.txid} is mined at ${h}, the order says ${x.height}`);
+    say(`  on chain: ${x.what} tx ${x.txid.slice(0, 16)}… mined at ${h}`);
+  }
+  if (b.total !== st.escrow_zat) throw new Error(`the escrow holds ${b.total} zat on chain, the order state says ${st.escrow_zat}`);
+  say(`  on chain: the escrow holds ${b.total} zat, as the order state says (tip ${b.tip})`);
+}
+
+export function showOrder(orderPath: string, maxUsdCents: number, groupFile?: string, wallet?: string) {
   const o = loadOrderFile(orderPath);
   const t = o.terms;
   const st = orderFileState(o, maxUsdCents);
@@ -733,6 +753,7 @@ export function showOrder(orderPath: string, maxUsdCents: number, groupFile?: st
   }
   for (const e of o.events) say(`  event ${e.envelope.seq} ${e.envelope.event.type}${"decision" in e.envelope.event ? ` ${e.envelope.event.decision}` : ""} by the ${e.envelope.issuer} at ${e.envelope.at}`);
   for (const r of o.stages) say(`  stage ${r.stage.instruction.stage_id}: tx ${r.txid} @${r.height ?? "?"}`);
+  if (wallet) checkOnChain(o, st, wallet);
 }
 
 // ---------- CLI ----------
@@ -755,7 +776,8 @@ function parseFlags(argv: string[], bool: string[] = []): Record<string, string[
 export const ORDER_USAGE = `order commands (each party runs only its own; ZESCROW_NETWORK=test|main selects the network):
   anyone    order event-key --out <pem>                                    new Ed25519 event key; prints the public key
   anyone    order show-key --key <pem>                                     print an event key's public key
-  anyone    order show --order <order.json> [--group <group.json>]         replay and verify the order; with --group, check the escrow
+  anyone    order show --order <order.json> [--group <group.json>] [--wallet <view-only wallet dir>]
+              replay and verify the order; --group checks the escrow; --wallet checks every recorded tx and the balance on chain
   policy    order create --dir <d> --config <cfg.json> --group <group.json> --policy-key <pem> --quote-key <pem> [--allow-mainnet]
   policy    order funding --dir <d> --quote-key <pem> (--prices <exchange>=<usd>... | --price-usd <n> on testnet)   fix the deposit; prints the payment request
   policy    order wait-funding --dir <d> --policy-key <pem> [--allow-mainnet]
@@ -793,7 +815,7 @@ export async function orderCli(argv: string[]) {
     case "show-key":
       return void console.log(eventKey(one("key")).pubHex);
     case "show":
-      return showOrder(one("order"), max, f.group?.[0]);
+      return showOrder(one("order"), max, f.group?.[0], f.wallet?.[0]);
     case "create":
       return void createOrderFile(one("dir"), readJson<OrderConfig>(one("config")),
         { group: one("group"), policyKey: one("policy-key"), quoteKey: one("quote-key"), maxUsdCents: max, allowMainnet: allow });
