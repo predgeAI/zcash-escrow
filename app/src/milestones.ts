@@ -73,6 +73,12 @@ export type OrderEvent =
    * to the group key its own DKG produced (`zescrow-frost escrow-check`) and that the DKG
    * transcript matches. Every field must equal the terms.
    */
+  /**
+   * The escrow received something other than exactly the requested deposit in one note (late,
+   * too much, too little, several notes): it is not recorded as funding. Everything in the escrow
+   * (`escrow_zat` in `notes` notes) goes back to the client with a return_deposit stage.
+   */
+  | { type: "deposit_rejected"; reason: string; escrow_zat: number; notes: number }
   | { type: "escrow_verified"; terms_sha256: string; group_ak: string; dkg_transcript: string | null; escrow_address: string; escrow_ufvk: string };
 
 export type Issuer = "operator" | "arbiter" | "policy";
@@ -91,6 +97,7 @@ const EVENT_ISSUERS: Record<OrderEvent["type"], Issuer[]> = {
   dispute_opened: ["operator", "arbiter"],
   dispute_resolved: ["arbiter"],
   escrow_verified: ["operator", "arbiter"],
+  deposit_rejected: ["policy", "arbiter"],
 };
 
 /** The terms' public key for an issuer. */
@@ -120,9 +127,9 @@ export interface SignedOrderEvent {
 }
 
 export type MilestoneState = "locked" | "payable" | "paid" | "refunded";
-export type OrderStageKind = "preview_payout" | "acceptance_payout" | "refund";
+export type OrderStageKind = "preview_payout" | "acceptance_payout" | "refund" | "return_deposit";
 const STAGE_MILESTONE: Record<"preview_payout" | "acceptance_payout", Milestone> = { preview_payout: "preview", acceptance_payout: "acceptance" };
-const TRANSITION: Record<OrderStageKind, string> = { preview_payout: "preview_paid", acceptance_payout: "acceptance_paid", refund: "refunded" };
+const TRANSITION: Record<OrderStageKind, string> = { preview_payout: "preview_paid", acceptance_payout: "acceptance_paid", refund: "refunded", return_deposit: "deposit_returned" };
 
 export interface OrderState {
   terms: OrderTerms;
@@ -143,6 +150,8 @@ export interface OrderState {
   executed: string[];
   /** Who has signed escrow_verified (before funding). */
   escrow_verified_by: Issuer[];
+  /** Set when the deposit was rejected: only return_deposit may run. */
+  deposit_rejected: { reason: string; notes: number } | null;
   log: string[];
 }
 
@@ -187,7 +196,7 @@ export function newOrder(terms: OrderTerms, limits: OrderLimits = {}): OrderStat
     terms, terms_sha256: sha256(canonical(terms)), status: "created", preview_delivered: false, accepted: false, disputed: false,
     refund_due: false, shares: { preview: "locked", acceptance: "locked" }, fiat_cents: splitOrder(terms.amount_usd_cents, terms.split),
     tranche_zat: { preview: 0, acceptance: 0 }, principal_zat: 0, funded_zat: 0, escrow_zat: 0, event_seq: 0, next_stage_seq: 1,
-    executed: [], escrow_verified_by: [], log: [],
+    executed: [], escrow_verified_by: [], deposit_rejected: null, log: [],
   };
 }
 
@@ -230,6 +239,7 @@ export function applyOrderEvent(state: OrderState, se: SignedOrderEvent): OrderS
     if (s.status !== "funded") illegal(`${ev.type} before funding`);
     if (s.disputed) illegal(`dispute open: ${ev.type} is decided by the arbiter`);
     if (s.refund_due || MILESTONES.some((m) => s.shares[m] === "refunded")) illegal("order is being refunded");
+    if (s.deposit_rejected) illegal("the deposit was rejected: it goes back to the client");
   };
   switch (ev.type) {
     case "funded": {
@@ -266,12 +276,22 @@ export function applyOrderEvent(state: OrderState, se: SignedOrderEvent): OrderS
       break;
     case "dispute_opened":
       if (s.status !== "funded") illegal("nothing to dispute before funding");
+      if (s.deposit_rejected) illegal("the deposit was rejected: nothing to dispute");
       if (s.disputed) illegal("dispute already open");
       if (MILESTONES.every((m) => settled(s.shares[m]))) illegal("nothing left in escrow to dispute");
       // After the client's acceptance, payable milestones are the seller's: only locked ones can still be refunded.
       if (s.accepted && !MILESTONES.some((m) => s.shares[m] === "locked")) illegal("the client accepted: no locked milestone is left to dispute");
       s.disputed = true;
       break;
+    case "deposit_rejected": {
+      if (s.status !== "created") illegal("deposit_rejected comes instead of funding, not after it");
+      if (!isInt(ev.escrow_zat, 1) || !isInt(ev.notes, 1)) illegal("deposit_rejected needs the escrow balance and its note count");
+      if (!ev.reason) illegal("deposit_rejected needs a reason");
+      s.status = "funded";
+      s.funded_zat = s.escrow_zat = ev.escrow_zat;
+      s.deposit_rejected = { reason: ev.reason, notes: ev.notes };
+      break;
+    }
     case "escrow_verified": {
       if (s.status !== "created") illegal("escrow_verified comes before funding");
       if (s.escrow_verified_by.includes(e.issuer)) illegal(`the ${e.issuer} already verified the escrow`);
@@ -362,6 +382,8 @@ export function planOrderStage(s: OrderState, req: OrderStageRequest): OrderStag
   if (s.status === "closed") illegal("order is closed: the escrow is empty");
   if (s.disputed) illegal("dispute open: nothing signs until the arbiter resolves it");
   if (s.refund_due && req.stage !== "refund") illegal("the arbiter decided a refund: only the refund stage may run");
+  if (s.deposit_rejected && req.stage !== "return_deposit") illegal("the deposit was rejected: only return_deposit may run");
+  if (req.stage === "return_deposit") return planReturnDeposit(s, req, at);
   let shares: Milestone[];
   let party: "seller" | "buyer";
   if (req.stage === "refund") {
@@ -427,6 +449,32 @@ export function planOrderStage(s: OrderState, req: OrderStageRequest): OrderStag
   };
 }
 
+/** Return everything in a rejected deposit to the client's refund address, emptying the escrow. */
+function planReturnDeposit(s: OrderState, req: OrderStageRequest, at: Date): OrderStageInstruction {
+  const t = s.terms;
+  if (!s.deposit_rejected) illegal("return_deposit needs a deposit_rejected event");
+  quoteOk(req.quote, t, at);
+  // One action per spent note, at least two (the payment and zcash-devtool's empty change output).
+  const fee = zip317Fee(Math.max(s.deposit_rejected!.notes, 2));
+  const pay = s.escrow_zat - fee;
+  if (pay <= 0) illegal(`the ${s.escrow_zat} zat in the escrow cannot pay the ${fee} zat network fee`);
+  const seq = s.next_stage_seq;
+  const body: Omit<OrderStageInstruction, "memo" | "issuer" | "issuer_pubkey" | "issued_at"> = {
+    schema: STAGE_SCHEMA, kind: "stage", order_schema: ORDER_SCHEMA, deal_id: t.order_id, terms_sha256: s.terms_sha256,
+    escrow_address: t.escrow_address, group_ak: t.group_ak, stage_id: `${t.order_id}/${seq}-return_deposit`, seq, stage: "return_deposit",
+    transition: { event: TRANSITION.return_deposit, shares: [...MILESTONES], from: { ...s.shares }, to: "refunded" },
+    state_sha256: orderStateHash(s), fiat_usd_cents: 0, quote: req.quote, due_zat: pay, tranche_zat: s.escrow_zat,
+    recipient: { party: "buyer", address: t.buyer_refund_address, source: "order terms" },
+    payments: [{ to: t.buyer_refund_address, party: "buyer", zat: pay, purpose: "obligation" }],
+    reserve_topup: null, escrow_before_zat: s.escrow_zat, network_fee_zat: fee, change: null,
+  };
+  const issuer = req.issuer ?? "policy";
+  return {
+    ...body, memo: `zescrow stage ${sha256(canonical(body)).slice(0, 32)}`, issuer,
+    issuer_pubkey: req.issuer_pubkey ?? issuerKey(t, issuer), issued_at: at.toISOString(),
+  };
+}
+
 export function signOrderStage(ins: OrderStageInstruction, key: ArbiterKey): SignedOrderStage {
   if (ins.issuer_pubkey !== key.pubHex) throw new Error("instruction names a different issuer key");
   return { instruction: ins, signature: signCanonical(ins, key) };
@@ -472,6 +520,7 @@ export function applyOrderStage(s: OrderState, ss: SignedOrderStage): OrderState
   const n = clone(s);
   for (const m of ins.transition.shares) n.shares[m] = ins.transition.to;
   if (ins.stage === "refund") n.refund_due = false;
+  if (ins.stage === "return_deposit") n.deposit_rejected = null;
   n.escrow_zat = ins.change?.zat ?? 0;
   n.executed.push(ins.stage_id);
   n.next_stage_seq += 1;

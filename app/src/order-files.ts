@@ -196,15 +196,50 @@ export function requestFunding(dir: string, quote: SignedQuote, maxUsdCents: num
   const zat = orderFundingZat(o.terms, quote);
   o.funding = { quote, requested_at: new Date().toISOString() };
   writeJson(file, o);
-  const uri = zip321Uri([{ to: o.terms.escrow_address, amount_zat: zat, memo: `zescrow fund ${o.terms.order_id} terms ${sha256(canonical(o.terms)).slice(0, 16)}` }]);
+  const uri = zip321Uri([{ to: o.terms.escrow_address, amount_zat: zat, memo: fundingMemo(o.terms) }]);
   say(`order ${o.terms.order_id}: the client pays ${fmt(zat)} ($${(o.terms.amount_usd_cents / 100).toFixed(2)} at $${(quote.quote.price_micros / 1e6).toFixed(2)}/ZEC + ${o.terms.network_fee_budget_zat} zat network fee budget)`);
   say(`  within ${o.terms.quote_max_age_s} s of the quote (${quote.quote.issued_at}), to ${o.terms.escrow_address}`);
   say(`  payment request: ${uri}`);
-  writeJson(join(dir, "funding-request.json"), { order_id: o.terms.order_id, address: o.terms.escrow_address, zat, uri, quote_issued_at: quote.quote.issued_at });
+  writeJson(join(dir, "funding-request.json"), { order_id: o.terms.order_id, address: o.terms.escrow_address, zat, memo: fundingMemo(o.terms), uri, quote_issued_at: quote.quote.issued_at });
   return { zat, uri };
 }
 
 /** Wait for the deposit in the view-only wallet, then record the funded event (signed by the policy key). */
+/** A note the escrow received (not change), from `zcash-devtool wallet list-tx`. */
+export interface ReceivedNote { txid: string; zat: number; memo: string | null }
+
+/** Parse the received (non-change) notes out of `wallet list-tx` text output. */
+export function parseReceivedNotes(text: string): ReceivedNote[] {
+  const notes: ReceivedNote[] = [];
+  let txid = "";
+  let cur: { zat: number; change: boolean; received: boolean; memo: string | null } | null = null;
+  const flush = () => { if (cur && cur.received && !cur.change) notes.push({ txid, zat: cur.zat, memo: cur.memo }); cur = null; };
+  for (const line of text.split("\n")) {
+    const tx = /^([0-9a-f]{64})\s*$/.exec(line.trim());
+    if (tx) { flush(); txid = tx[1]; continue; }
+    if (/^\s*Output \d+ /.test(line)) { flush(); cur = { zat: 0, change: false, received: false, memo: null }; continue; }
+    if (!cur) continue;
+    const v = /Value:\s+([0-9]+)\.([0-9]{8})/.exec(line);
+    if (v) { cur.zat = Number(v[1]) * 1e8 + Number(v[2]); cur.change = /\(Change\)/.test(line); continue; }
+    if (/Received by account/.test(line)) cur.received = true;
+    const m = /Memo: Memo::Text\("(.*)"\)/.exec(line);
+    if (m) cur.memo = m[1];
+  }
+  flush();
+  return notes;
+}
+
+/** Why a deposit is not exactly the requested one (null if it is). */
+export function classifyDeposit(notes: ReceivedNote[], need: number, memo: string, late: boolean): string | null {
+  if (notes.length === 0) return "unfunded";
+  if (late) return "late";
+  if (notes.length > 1) return `${notes.length} notes`;
+  if (notes[0].zat > need) return "over";
+  if (notes[0].zat < need) return "under";
+  if (notes[0].memo !== null && notes[0].memo !== memo) return "wrong memo";
+  return null;
+}
+
 export async function waitFunding(dir: string, policyKey: string, maxUsdCents: number, allowMainnet: boolean): Promise<SignedOrderEvent> {
   needMainnetFlag(allowMainnet);
   const file = join(dir, "order.json");
@@ -212,24 +247,54 @@ export async function waitFunding(dir: string, policyKey: string, maxUsdCents: n
   if (!o.funding) throw new Error("no funding request: run `order funding` first");
   const need = orderFundingZat(o.terms, o.funding.quote);
   const w = join(dir, "wallet");
-  await waitChain(`a deposit of ${fmt(need)} to appear`, () => { const b = balance(w); return { ok: b.total >= need, tip: b.tip }; }, 24 * 60);
+  await waitChain(`a deposit of ${fmt(need)} to appear`, () => { const b = balance(w); return { ok: b.total > 0, tip: b.tip }; }, 24 * 60);
   o = loadOrderFile(file);
   o.funding!.seen_at ??= new Date().toISOString();
   writeJson(file, o);
   say(`  deposit seen at ${o.funding!.seen_at}`);
   let b = balance(w);
-  await waitChain(`the deposit to be spendable (10 confirmations)`, () => { b = balance(w); return { ok: b.ironwood >= need, tip: b.tip }; }, 120);
-  const txs = JSON.parse(devtool(["wallet", "-w", w, "list-tx", "--json"], { quiet: true }).trim().split("\n").pop()!) as { txid: string; mined_height: number | null }[];
-  const fund = txs.find((t) => t.mined_height !== null);
-  o.funding!.fund_txid = fund?.txid;
-  o.funding!.fund_height = fund ? minedHeight(w, fund.txid) : undefined;
+  await waitChain(`the deposit to be spendable (10 confirmations)`, () => { b = balance(w); return { ok: b.ironwood > 0 && b.ironwood === b.total, tip: b.tip }; }, 120);
+  // The funding is one specific note: exactly the requested amount (and memo, when the wallet shows it).
+  const notes = parseReceivedNotes(devtool(["wallet", "-w", w, "list-tx"], { quiet: true }));
+  const late = (Date.parse(o.funding!.seen_at!) - Date.parse(o.funding!.quote.quote.issued_at)) / 1000 > o.terms.quote_max_age_s;
+  const problem = classifyDeposit(notes, need, fundingMemo(o.terms), late);
+  if (problem) {
+    throw new Error(`deposit not recorded as funding (${problem}): the escrow holds ${b.ironwood} zat in ${notes.length} note(s) (${notes.map((n) => `${n.zat} zat in ${n.txid.slice(0, 16)}…`).join(", ")}), expected exactly ${need} zat in one note. ` +
+      `Return it to the client: order reject-deposit --reason "${problem}", then a return_deposit stage signed by the arbiter and the policy co-signer.`);
+  }
+  const fund = { txid: notes[0].txid };
+  if (notes[0].memo === null) say("  the wallet does not show the deposit's memo; matched on the amount and the single note");
+  o.funding!.fund_txid = fund.txid;
+  o.funding!.fund_height = minedHeight(w, fund.txid);
   const st = orderFileState(o, maxUsdCents);
-  const se = signOrderEvent(st, { type: "funded", funded_zat: b.ironwood, quote: o.funding!.quote, paid_at: o.funding!.seen_at!, fund_txid: fund?.txid }, "policy", eventKey(policyKey));
+  const se = signOrderEvent(st, { type: "funded", funded_zat: notes[0].zat, quote: o.funding!.quote, paid_at: o.funding!.seen_at!, fund_txid: fund.txid }, "policy", eventKey(policyKey));
   applyOrderEvent(st, se);
   o.events.push(se);
   writeJson(file, o);
   writeJson(join(dir, `event-${se.envelope.seq}-funded.json`), se);
-  say(`order ${o.terms.order_id}: funded with ${fmt(b.ironwood)}, tx ${fund?.txid} @${o.funding!.fund_height}; event ${se.envelope.seq} recorded`);
+  say(`order ${o.terms.order_id}: funded with ${fmt(notes[0].zat)}, tx ${fund.txid} @${o.funding!.fund_height}; event ${se.envelope.seq} recorded`);
+  return se;
+}
+
+/** The memo the payment request asks the client to use. */
+const fundingMemo = (t: OrderTerms) => `zescrow fund ${t.order_id} terms ${sha256(canonical(t)).slice(0, 16)}`;
+
+/** Coordinator or arbiter: record a deposit that is not the requested one, so it can be returned. */
+export function rejectDeposit(dir: string, keyPath: string, issuer: Issuer, reason: string, maxUsdCents: number, allowMainnet: boolean): SignedOrderEvent {
+  needMainnetFlag(allowMainnet);
+  const file = join(dir, "order.json");
+  const o = loadOrderFile(file);
+  const w = join(dir, "wallet");
+  const b = balance(w);
+  if (b.ironwood !== b.total) throw new Error(`wait until the whole escrow is spendable (${b.ironwood} of ${b.total} zat)`);
+  const notes = parseReceivedNotes(devtool(["wallet", "-w", w, "list-tx"], { quiet: true }));
+  const st = orderFileState(o, maxUsdCents);
+  const se = signOrderEvent(st, { type: "deposit_rejected", reason, escrow_zat: b.ironwood, notes: notes.length }, issuer, eventKey(keyPath));
+  applyOrderEvent(st, se);
+  o.events.push(se);
+  writeJson(file, o);
+  writeJson(join(dir, `event-${se.envelope.seq}-deposit_rejected.json`), se);
+  say(`order ${o.terms.order_id}: deposit rejected (${reason}): ${b.ironwood} zat in ${notes.length} note(s) go back to ${o.terms.buyer_refund_address}`);
   return se;
 }
 
@@ -349,7 +414,7 @@ export function checkStageAmounts(o: OrderFile, ss: SignedOrderStage, opts: Sign
   const ins = ss.instruction;
   const total = ins.payments.reduce((a, p) => a + p.zat, 0);
   if (opts.maxStageZat !== undefined && total > opts.maxStageZat) throw new Error(`stage pays ${total} zat in total, above this signer's cap of ${opts.maxStageZat} zat`);
-  if (opts.referenceMicros !== undefined) {
+  if (opts.referenceMicros !== undefined && ins.stage !== "return_deposit") {
     const fair = zatForFiat(ins.fiat_usd_cents, opts.referenceMicros);
     const bound = Math.floor((fair * (10_000 + o.terms.price_tolerance_bps)) / 10_000);
     if (ins.payments[0].zat > bound) throw new Error(`stage pays ${ins.payments[0].zat} zat to the ${ins.payments[0].party}, above $${(ins.fiat_usd_cents / 100).toFixed(2)} at this signer's price (${bound} zat with tolerance)`);
@@ -694,6 +759,7 @@ export const ORDER_USAGE = `order commands (each party runs only its own; ZESCRO
   op / arb  order event --order <order.json> --key <pem> --as operator|arbiter --type preview_delivered|accepted|dispute_opened|dispute_resolved
               [--evidence <file> | --evidence-text <text>] [--note <text>] [--by buyer|seller] [--reason <text>...] [--decision release_seller|refund_buyer] [--out-dir <d>]
   op / arb  order verify-escrow --order <order.json> --group <group.json> --key <pem> --as operator|arbiter   before funding
+  policy    order reject-deposit --dir <d> --key <pem> --reason <text>        deposit late / wrong / several notes: return it (stage return_deposit)
   policy    order add --dir <d> --events <event.json>...
   policy    order stage --dir <d> --key <pem> --stage preview_payout|acceptance_payout|refund --quote-key <pem> (--prices ... | --price-usd <n>)
   policy    order build --dir <d> --stage <stage.json> [--allow-mainnet]
@@ -741,6 +807,8 @@ export async function orderCli(argv: string[]) {
         by: f.by?.[0] as "buyer" | "seller" | undefined, reason: f.reason, decision: f.decision?.[0] as EventArgs["decision"],
       }, one("out-dir", dirname(one("order"))), max);
     }
+    case "reject-deposit":
+      return void rejectDeposit(one("dir"), one("key"), (f.as?.[0] ?? "policy") as Issuer, one("reason"), max, allow);
     case "add":
       return addEvents(one("dir"), f.events ?? [], max);
     case "stage": {

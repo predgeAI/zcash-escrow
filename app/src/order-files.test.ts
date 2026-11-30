@@ -9,7 +9,7 @@ import {
   ORDER_NETWORK_FEE_BUDGET_ZAT, ORDER_SCHEMA, applyOrderEvent, newOrder, orderFundingZat, planOrderStage, signOrderEvent, signOrderStage,
   type OrderTerms,
 } from "./milestones.ts";
-import { ORDER_FILE_SCHEMA, checkStageAmounts, claimNonces, claimStage, medianQuote, readLedger, type OrderFile } from "./order-files.ts";
+import { ORDER_FILE_SCHEMA, checkStageAmounts, classifyDeposit, parseReceivedNotes, claimNonces, claimStage, medianQuote, readLedger, type OrderFile } from "./order-files.ts";
 import { existsSync, writeFileSync } from "node:fs";
 
 const dir = mkdtempSync(join(tmpdir(), "of-"));
@@ -65,4 +65,37 @@ test("M4: the ledger pins one sighash per stage; nonces are claimed once", () =>
   const inuse = claimNonces(n);
   assert.ok(existsSync(inuse) && !existsSync(n));
   assert.throws(() => claimNonces(n), /already used or are in use/);
+});
+
+const LIST_TX = `Transactions:
+1d58d8be6cdcb174c26aba1f1435d17d40845e7f9acb9d8f0f729f3eedb53de7
+     Mined: 4682748 (2026-11-30 23:03:51.0 +00:00:00)
+    Amount:   0.05030000 TAZ
+  Fee paid: Unknown
+  Sent 0 notes, received 1 notes, 0 memos
+  Output 0 (Ironwood)
+    Value:   0.05030000 TAZ
+    Received by account: 9c9a82af-4157-4c28-bf5a-fe69c9b76a75 (escrow-OP3A-079817)
+    To: utest1twcq
+8797a469fdf78f9bf886eb3042a53787d340086dd58df73cf2ed8a85abd46689
+     Mined: 4682767 (2026-11-30 23:11:36.0 +00:00:00)
+  Output 0 (Ironwood)
+    Value:   0.03770000 TAZ (Change)
+    Memo: Memo::Empty
+  Output 1 (Ironwood)
+    Value:   0.01250000 TAZ
+    Sent from account: 9c9a82af (escrow-OP3A-079817)
+    Memo: Memo::Text("zescrow stage 65e2")
+`;
+
+test("M5: the funding is one note of exactly the requested amount; anything else is rejected", () => {
+  const notes = parseReceivedNotes(LIST_TX);
+  assert.deepEqual(notes, [{ txid: "1d58d8be6cdcb174c26aba1f1435d17d40845e7f9acb9d8f0f729f3eedb53de7", zat: 5_030_000, memo: null }]);
+  assert.equal(classifyDeposit(notes, 5_030_000, "m", false), null);
+  assert.equal(classifyDeposit(notes, 5_030_000, "m", true), "late");
+  assert.equal(classifyDeposit(notes, 5_000_000, "m", false), "over");
+  assert.equal(classifyDeposit(notes, 6_000_000, "m", false), "under");
+  assert.equal(classifyDeposit([...notes, { txid: "x", zat: 1, memo: null }], 5_030_000, "m", false), "2 notes");
+  assert.equal(classifyDeposit([{ ...notes[0], memo: "other" }], 5_030_000, "m", false), "wrong memo");
+  assert.equal(classifyDeposit([], 5_030_000, "m", false), "unfunded");
 });

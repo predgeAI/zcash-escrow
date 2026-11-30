@@ -5,6 +5,9 @@
 # No directory ever holds another party's FROST share or event key.
 #
 #   scripts/op-three-parties.sh A   preview 25% (operator + policy), acceptance 75% (operator + policy)
+#   scripts/op-three-parties.sh C   the client pays 10,000 zat too much: the deposit is not recorded as
+#                                   funding; the policy co-signer rejects it and arbiter + policy
+#                                   return all of it to the client (stage return_deposit)
 #   scripts/op-three-parties.sh B   preview 25% (operator + policy), then the operator (the seller)
 #                                   goes silent: the arbiter records the client's dispute, decides a
 #                                   refund, and arbiter + policy sign the refund of the unpaid 75%
@@ -12,7 +15,7 @@
 # Needs: ZESCROW_NETWORK=test, the funded testnet buyer wallet (.testnet-buyer, plays the client),
 # the seller and reserve testnet wallets in .state-testnet (their addresses go into the order config).
 set -euo pipefail
-KIND=${1:?A or B}
+KIND=${1:?A, B or C}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 export ZESCROW_NETWORK=test
 ZF=$ROOT/crates/zescrow-frost/target/release/zescrow-frost
@@ -111,7 +114,19 @@ send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
 step "policy: payment request; the client pays (testnet buyer wallet)"
 z order funding --dir "$OD" --quote-key "$PO/quote-ed25519.pem" --price-usd "$PRICE"
 ZAT=$(jq -r .zat "$OD/funding-request.json"); ESCROW=$(jq -r .address "$OD/funding-request.json")
-"$DT" wallet -w "$ROOT/.testnet-buyer" send -i "$ROOT/.testnet-buyer/identity.age" --address "$ESCROW" --value "$ZAT" --memo "zescrow fund $ORDER" -s zecrocks | tail -1
+MEMO=$(jq -r .memo "$OD/funding-request.json")
+PAY=$ZAT; [ "$KIND" = C ] && PAY=$((ZAT + 10000))
+"$DT" wallet -w "$ROOT/.testnet-buyer" send -i "$ROOT/.testnet-buyer/identity.age" --address "$ESCROW" --value "$PAY" --memo "$MEMO" -s zecrocks | tail -1
+if [ "$KIND" = C ]; then
+  if z order wait-funding --dir "$OD" --policy-key "$PO/policy-ed25519.pem" 2>&1 | tail -1; then :; fi
+  z order reject-deposit --dir "$OD" --key "$PO/policy-ed25519.pem" --reason over
+  send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
+  payout return_deposit arbiter "$AR"
+  step "summary"
+  z order show --order "$OD/order.json"
+  echo "run directory: $RUN"
+  exit 0
+fi
 z order wait-funding --dir "$OD" --policy-key "$PO/policy-ed25519.pem"
 send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
 
