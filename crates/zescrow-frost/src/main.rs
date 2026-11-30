@@ -1187,7 +1187,14 @@ fn main() -> Result<()> {
             let k: PartyKey = read_json(&key)?;
             let (nonces, commitments) =
                 rp::round1::commit(k.key_package.signing_share(), &mut thread_rng());
-            write_json(&nonces_out, &nonces)?;
+            // Secret nonces: a new 0600 file (never an existing one) in a 0700 directory.
+            if let Some(dir) = nonces_out.parent() {
+                if dir.exists() {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+                }
+            }
+            write_secret_json(&nonces_out, &nonces)?;
             write_json(&commitments_out, &Commitment { identifier: k.identifier, commitments })?;
             println!("{} committed", k.party);
         }

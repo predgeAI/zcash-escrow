@@ -272,6 +272,11 @@ steps in its own directory; everything exchanged is a public file.
   `zescrow-frost sign-pczt` and returns a signature share (`order sign`); the coordinator
   aggregates, broadcasts and records the stage (`order finish`). A PCZT expires about 40 blocks
   after it is built, so the second signer has about 30 minutes.
+- **Nonces:** commitments are made just in time (`order commit --stage ... --pczt ...`, after the
+  signer checked the payout), one per spend. Nonces are written once (mode 0600, `create_new`) in a
+  0700 `nonces/` directory and deleted when used. Keep every signer directory out of iCloud
+  Drive, Dropbox and Time Machine (`tmutil addexclusion <dir>`): a synced or backed-up nonce file
+  could be used twice.
 - **Refund without the operator:** when the operator is the seller and does not act, the arbiter
   records the client's dispute, decides it, and arbiter + policy co-signer sign the refund.
 - **Mainnet:** the `order` commands run on mainnet with `ZESCROW_NETWORK=main` and

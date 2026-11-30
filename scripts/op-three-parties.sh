@@ -31,21 +31,23 @@ addr() { "$DT" wallet -w "$1" list-addresses --receiver orchard | grep -o 'Recei
 # One payout. $1 stage kind, $2 the second signer (operator or arbiter) and its directory.
 payout() {
   local kind=$1 who=$2 wd=$3
-  step "stage $kind: policy issues, builds, commits, packages, signs; $who checks and signs on its machine"
+  step "stage $kind: policy issues and builds; $who checks and commits just in time; policy packages and signs; $who signs"
   z order stage --dir "$OD" --key "$PO/policy-ed25519.pem" --stage "$kind" --quote-key "$PO/quote-ed25519.pem" --price-usd "$PRICE"
   local sf; sf=$(ls -t "$OD"/stage-*-"$kind".json | head -1)
   local n; n=$(jq -r .instruction.seq "$sf")
   z order build --dir "$OD" --stage "$sf"
   local pczt=$OD/stage-$n.proven.pczt
-  z order commit --key "$PO/policy.key.json" --dir "$PO" --count 1
-  local theirs; theirs=$(ls "$PO"/$who-*.commit.json | head -1)
-  local ours; ours=$(ls -t "$PO"/policy-*.commit.json | head -1)
-  z order package --dir "$OD" --stage "$sf" --pczt "$pczt" --commits "$theirs" "$ours"
+  send "$wd" "$OD/order.json" "$sf" "$pczt"
+  local wsf=$wd/$(basename "$sf") wpczt=$wd/$(basename "$pczt")
+  z order commit --key "$wd/$who.key.json" --dir "$wd" --order "$wd/order.json" --stage "$wsf" --pczt "$wpczt"
+  send "$PO" "$wd"/$who-s$n-*.commit.json
+  z order commit --key "$PO/policy.key.json" --dir "$PO" --order "$OD/order.json" --stage "$sf" --pczt "$pczt"
+  z order package --dir "$OD" --stage "$sf" --pczt "$pczt" --commits "$PO"/$who-s$n-*.commit.json "$PO"/policy-s$n-*.commit.json
   z order sign --order "$OD/order.json" --stage "$sf" --pczt "$pczt" --key "$PO/policy.key.json" --packages "$OD/package-$n-0.json" --dir "$PO" --coordinator
-  send "$wd" "$OD/order.json" "$sf" "$pczt" "$OD/package-$n-0.json"
-  z order sign --order "$wd/order.json" --stage "$wd/$(basename "$sf")" --pczt "$wd/$(basename "$pczt")" --key "$wd/$who.key.json" --packages "$wd/package-$n-0.json" --dir "$wd"
+  send "$wd" "$OD/package-$n-0.json"
+  z order sign --order "$wd/order.json" --stage "$wsf" --pczt "$wpczt" --key "$wd/$who.key.json" --packages "$wd/package-$n-0.json" --dir "$wd"
   echo "  try: $who signs the same stage a second time"
-  if z order sign --order "$wd/order.json" --stage "$wd/$(basename "$sf")" --pczt "$wd/$(basename "$pczt")" --key "$wd/$who.key.json" --packages "$wd/package-$n-0.json" --dir "$wd" 2>&1 | tail -1; then :; fi
+  if z order sign --order "$wd/order.json" --stage "$wsf" --pczt "$wpczt" --key "$wd/$who.key.json" --packages "$wd/package-$n-0.json" --dir "$wd" 2>&1 | tail -1; then :; fi
   send "$PO" "$wd/$who-$n-0.sigshare.json"
   z order finish --dir "$OD" --stage "$sf" --pczt "$pczt" --shares "$PO/policy-$n-0.sigshare.json" "$PO/$who-$n-0.sigshare.json"
   send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
@@ -104,10 +106,6 @@ ZAT=$(jq -r .zat "$OD/funding-request.json"); ESCROW=$(jq -r .address "$OD/fundi
 z order wait-funding --dir "$OD" --policy-key "$PO/policy-ed25519.pem"
 send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
 
-step "operator and arbiter: commitments for the coming payouts (public; nonces stay home)"
-z order commit --key "$OP/operator.key.json" --dir "$OP" --count 2
-z order commit --key "$AR/arbiter.key.json" --dir "$AR" --count 1
-send "$PO" "$OP"/operator-*.commit.json "$AR"/arbiter-*.commit.json
 
 
 step "operator: preview delivered (signed on the operator's machine)"

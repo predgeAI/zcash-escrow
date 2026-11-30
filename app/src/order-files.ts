@@ -333,17 +333,33 @@ export async function buildStage(dir: string, stagePath: string, maxUsdCents: nu
 interface KeyFile { party: string; identifier: string }
 const keyInfo = (keyPath: string) => readJson<KeyFile>(keyPath);
 
-/** Any signer: make `count` fresh commitments (secret nonces stay in <dir>/nonces). Public files to send. */
-export function commitPool(keyPath: string, dir: string, count: number): string[] {
+/**
+ * Any signer: fresh single-use commitments (secret nonces stay in <dir>/nonces, mode 0600 in a
+ * 0700 directory). Just in time (preferred): with `stage`, the signer first checks the stage and
+ * the PCZT on its own copy of the order and makes one commitment per spend of that PCZT, so no
+ * nonce waits on disk longer than one payout. Without `stage`: a pool of `count` commitments.
+ */
+export function commitPool(keyPath: string, dir: string, count: number, stage?: { order: string; stage: string; pczt: string; maxUsdCents: number }): string[] {
   const { party } = keyInfo(keyPath);
+  let n = count;
+  let tag = "";
+  if (stage) {
+    const o = loadOrderFile(stage.order);
+    const ss = readJson<SignedOrderStage>(stage.stage);
+    const { check } = checkStage(o, ss, stage.pczt, { maxUsdCents: stage.maxUsdCents, coordinator: false });
+    say(`${party}: order ${o.terms.order_id}`);
+    describe(o, ss, check);
+    n = check.alphas.length;
+    tag = `s${stageSeq(ss)}-`;
+  }
   const out: string[] = [];
-  for (let i = 0; i < count; i++) {
-    const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  for (let i = 0; i < n; i++) {
+    const id = `${tag}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
     const commit = join(dir, `${party}-${id}.commit.json`);
     frost(["commit", "--key", keyPath, "--nonces-out", join(dir, "nonces", `${id}.json`), "--commitments-out", commit]);
     out.push(commit);
   }
-  say(`${party}: ${count} commitment(s): ${out.map((f) => basename(f)).join(", ")} (public; the nonces stay in ${join(dir, "nonces")})`);
+  say(`${party}: ${n} commitment(s): ${out.map((f) => basename(f)).join(", ")} (public; the nonces stay in ${join(dir, "nonces")})`);
   return out;
 }
 
@@ -544,7 +560,7 @@ export const ORDER_USAGE = `order commands (each party runs only its own; ZESCRO
   policy    order add --dir <d> --events <event.json>...
   policy    order stage --dir <d> --key <pem> --stage preview_payout|acceptance_payout|refund --quote-key <pem> --price-usd <n>
   policy    order build --dir <d> --stage <stage.json> [--allow-mainnet]
-  signer    order commit --key <party.key.json> --dir <d> [--count <n>]
+  signer    order commit --key <party.key.json> --dir <d> --order <order.json> --stage <stage.json> --pczt <p>   (just in time; or --count <n> for a pool)
   policy    order package --dir <d> --stage <stage.json> --pczt <p> --commits <a.commit.json> <b.commit.json>
   signer    order sign --order <order.json> --stage <stage.json> --pczt <p> --key <party.key.json> --packages <package.json>... --dir <d> [--coordinator]
   policy    order finish --dir <d> --stage <stage.json> --pczt <p> --shares <a.sigshare.json> <b.sigshare.json> [--allow-mainnet]
@@ -590,7 +606,8 @@ export async function orderCli(argv: string[]) {
     case "build":
       return void (await buildStage(one("dir"), one("stage"), max, allow));
     case "commit":
-      return void commitPool(one("key"), one("dir"), Number(one("count", "1")));
+      return void commitPool(one("key"), one("dir"), Number(one("count", "1")),
+        f.stage ? { order: one("order"), stage: one("stage"), pczt: one("pczt"), maxUsdCents: max } : undefined);
     case "package":
       return void makePackages(one("dir"), one("stage"), one("pczt"), f.commits ?? [], max);
     case "sign":
