@@ -63,16 +63,17 @@ z order event-key --out "$PO/quote-ed25519.pem" >/dev/null
 echo "  operator $OPK, arbiter $ARK"
 
 step "DKG: every party creates its own share; round-2 files are encrypted to their addressee"
+POK=$(z order show-key --key "$PO/policy-ed25519.pem")
 for p in operator policy arbiter; do
   d=$RUN/$p
-  "$ZF" dkg-start --order "$ORDER" --party $p --state "$d/dkg-state.json" --out "$d/$p.dkg1.json"
+  "$ZF" dkg-start --order "$ORDER" --party $p --state "$d/dkg-state.json" --out "$d/$p.dkg1.json" --event-key "$d/$p-ed25519.pem"
 done
 send "$OP" "$PO/policy.dkg1.json" "$AR/arbiter.dkg1.json"
 send "$PO" "$OP/operator.dkg1.json" "$AR/arbiter.dkg1.json"
 send "$AR" "$OP/operator.dkg1.json" "$PO/policy.dkg1.json"
-"$ZF" dkg-round2 --state "$OP/dkg-state.json" --round1 "$OP/policy.dkg1.json" "$OP/arbiter.dkg1.json" --out-dir "$OP/out"
-"$ZF" dkg-round2 --state "$PO/dkg-state.json" --round1 "$PO/operator.dkg1.json" "$PO/arbiter.dkg1.json" --out-dir "$PO/out"
-"$ZF" dkg-round2 --state "$AR/dkg-state.json" --round1 "$AR/operator.dkg1.json" "$AR/policy.dkg1.json" --out-dir "$AR/out"
+"$ZF" dkg-round2 --state "$OP/dkg-state.json" --round1 "$OP/policy.dkg1.json" "$OP/arbiter.dkg1.json" --expect-key operator=$OPK policy=$POK arbiter=$ARK --out-dir "$OP/out"
+"$ZF" dkg-round2 --state "$PO/dkg-state.json" --round1 "$PO/operator.dkg1.json" "$PO/arbiter.dkg1.json" --expect-key operator=$OPK policy=$POK arbiter=$ARK --out-dir "$PO/out"
+"$ZF" dkg-round2 --state "$AR/dkg-state.json" --round1 "$AR/operator.dkg1.json" "$AR/policy.dkg1.json" --expect-key operator=$OPK policy=$POK arbiter=$ARK --out-dir "$AR/out"
 send "$OP" "$PO/out/policy-to-operator.dkg2.json" "$AR/out/arbiter-to-operator.dkg2.json"
 send "$PO" "$OP/out/operator-to-policy.dkg2.json" "$AR/out/arbiter-to-policy.dkg2.json"
 send "$AR" "$OP/out/operator-to-arbiter.dkg2.json" "$PO/out/policy-to-arbiter.dkg2.json"
@@ -101,6 +102,10 @@ z order show --order "$OP/order.json" --group "$OP/group.json"
 z order verify-escrow --order "$OP/order.json" --group "$OP/group.json" --key "$OP/operator-ed25519.pem" --as operator
 send "$PO" "$OP"/event-*-escrow_verified-operator.json
 z order add --dir "$OD" --events "$PO"/event-*-escrow_verified-operator.json
+send "$AR" "$OD/order.json"
+z order verify-escrow --order "$AR/order.json" --group "$AR/group.json" --key "$AR/arbiter-ed25519.pem" --as arbiter
+send "$PO" "$AR"/event-*-escrow_verified-arbiter.json
+z order add --dir "$OD" --events "$PO"/event-*-escrow_verified-arbiter.json
 send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
 
 step "policy: payment request; the client pays (testnet buyer wallet)"

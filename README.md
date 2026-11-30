@@ -258,7 +258,13 @@ steps in its own directory; everything exchanged is a public file.
 - **Keys:** ZF FROST DKG per order (`zescrow-frost dkg-start`, `dkg-round2`, `dkg-finish`). Each
   party creates its own share; round-2 packages are age-encrypted to the addressee's X25519 key and
   checked against the sender's commitment; the three parties compare the printed group key and
-  transcript hash. No machine ever holds two shares.
+  transcript hash. No machine ever holds two shares. Each round-1 file is signed with its party's
+  Ed25519 event key, and `dkg-round2 --expect-key <party>=<hex>` refuses a file not signed by the
+  key you expect. The arbiter publishes its event public key on its own channel (its website or
+  repository), not only in the shared chat, so the chat alone cannot swap it. The group key and
+  the transcript hash go into the terms; before any payment request, the operator and the
+  arbiter each sign `escrow_verified` over the terms hash, group key, transcript, address and
+  UFVK (`order verify-escrow`), and `funded` is refused without both.
 - **Before funding:** `zescrow order show --order order.json --group group.json` replays the order,
   checks the $200 cap and runs `zescrow-frost escrow-check` (the escrow UFVK carries the group key
   and the escrow address belongs to that UFVK).

@@ -56,6 +56,10 @@ enum Cmd {
         /// Public round-1 file to send to the other parties.
         #[arg(long)]
         out: PathBuf,
+        /// This party's Ed25519 event key (PKCS#8 PEM, from `order event-key`). Signs the round-1
+        /// file, so the others can check it came from the key they know.
+        #[arg(long)]
+        event_key: PathBuf,
     },
     /// DKG step 2: read the other two parties' round-1 files and write one round-2 file for each
     /// of them, encrypted to that party's own X25519 (age) key from its round-1 file. The files
@@ -66,6 +70,10 @@ enum Cmd {
         /// The other parties' round-1 files.
         #[arg(long, num_args = 1..)]
         round1: Vec<PathBuf>,
+        /// `<party>=<event public key hex>` for each other party, as you got it from that party
+        /// (the arbiter's from its own channel). A round-1 file not signed by that key is refused.
+        #[arg(long, num_args = 1..)]
+        expect_key: Vec<String>,
         /// Directory for the round-2 files (`<from>-to-<to>.dkg2.json`).
         #[arg(long)]
         out_dir: PathBuf,
@@ -288,6 +296,48 @@ struct DkgRound1 {
     package: rp::keys::dkg::round1::Package,
     /// age X25519 recipient (`age1...`) for the round-2 messages to this party.
     recipient: String,
+    /// The party's Ed25519 event public key, hex.
+    event_pubkey: String,
+    /// Ed25519 signature, hex, over `round1_message` (this file with an empty signature).
+    signature: String,
+}
+
+/// What a round-1 signature covers: a domain tag and the SHA-256 of the file's JSON with the
+/// signature field empty.
+fn round1_message(r1: &DkgRound1) -> Result<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    let mut body = r1.clone();
+    body.signature = String::new();
+    let mut m = b"zescrow-dkg-round1/1\0".to_vec();
+    m.extend_from_slice(&Sha256::digest(serde_json::to_vec(&body)?));
+    Ok(m)
+}
+
+fn load_event_key(p: &PathBuf) -> Result<ed25519_dalek::SigningKey> {
+    use ed25519_dalek::pkcs8::DecodePrivateKey;
+    let pem = fs::read_to_string(p).wrap_err_with(|| format!("reading {}", p.display()))?;
+    ed25519_dalek::SigningKey::from_pkcs8_pem(&pem)
+        .map_err(|e| eyre!("{}: not an Ed25519 PKCS#8 key: {e}", p.display()))
+}
+
+fn verify_round1(r1: &DkgRound1, expected_pubkey: &str) -> Result<()> {
+    use ed25519_dalek::Verifier;
+    if r1.event_pubkey != expected_pubkey.trim().to_ascii_lowercase() {
+        return Err(eyre!(
+            "round-1 file from {} is signed by {}, not the key you expect ({})",
+            r1.party,
+            r1.event_pubkey,
+            expected_pubkey
+        ));
+    }
+    let pk: [u8; 32] =
+        hex::decode(&r1.event_pubkey)?.try_into().map_err(|_| eyre!("bad event key"))?;
+    let vk =
+        ed25519_dalek::VerifyingKey::from_bytes(&pk).map_err(|e| eyre!("bad event key: {e}"))?;
+    let sig: [u8; 64] =
+        hex::decode(&r1.signature)?.try_into().map_err(|_| eyre!("bad signature"))?;
+    vk.verify(&round1_message(r1)?, &ed25519_dalek::Signature::from_bytes(&sig))
+        .map_err(|_| eyre!("round-1 file from {}: signature does not verify", r1.party))
 }
 
 /// Secret DKG state, kept on the party's own machine between the three steps.
@@ -393,12 +443,20 @@ fn dkg_transcript(state: &DkgState) -> Result<String> {
         h.update(b"\0");
         h.update(r1.recipient.as_bytes());
         h.update(b"\0");
+        h.update(r1.event_pubkey.as_bytes());
+        h.update(b"\0");
     }
     Ok(hex::encode(h.finalize()))
 }
 
-fn dkg_start(order: &str, party: &str, parties: Vec<String>) -> Result<(DkgState, DkgRound1)> {
+fn dkg_start(
+    order: &str,
+    party: &str,
+    parties: Vec<String>,
+    event_key: &ed25519_dalek::SigningKey,
+) -> Result<(DkgState, DkgRound1)> {
     use age::secrecy::ExposeSecret;
+    use ed25519_dalek::Signer;
     check_parties(&parties)?;
     if order.is_empty() || order.chars().any(|c| !(c.is_ascii_alphanumeric() || "_.-".contains(c)))
     {
@@ -416,7 +474,11 @@ fn dkg_start(order: &str, party: &str, parties: Vec<String>) -> Result<(DkgState
         identifier,
         package,
         recipient: age_id.to_public().to_string(),
+        event_pubkey: hex::encode(event_key.verifying_key().to_bytes()),
+        signature: String::new(),
     };
+    let mut r1 = r1;
+    r1.signature = hex::encode(event_key.sign(&round1_message(&r1)?).to_bytes());
     let state = DkgState {
         order: order.into(),
         parties,
@@ -431,7 +493,11 @@ fn dkg_start(order: &str, party: &str, parties: Vec<String>) -> Result<(DkgState
     Ok((state, r1))
 }
 
-fn dkg_round2(state: &mut DkgState, others: Vec<DkgRound1>) -> Result<Vec<DkgRound2>> {
+fn dkg_round2(
+    state: &mut DkgState,
+    others: Vec<DkgRound1>,
+    expect: &BTreeMap<String, String>,
+) -> Result<Vec<DkgRound2>> {
     let secret = state
         .round1_secret
         .take()
@@ -457,6 +523,10 @@ fn dkg_round2(state: &mut DkgState, others: Vec<DkgRound1>) -> Result<Vec<DkgRou
         if r1.identifier != party_identifier(&state.parties, &r1.party)? {
             return Err(eyre!("round-1 file from {} has the wrong identifier", r1.party));
         }
+        let want = expect.get(&r1.party).ok_or_else(|| {
+            eyre!("no --expect-key for {}: give {}=<its event public key>", r1.party, r1.party)
+        })?;
+        verify_round1(&r1, want)?;
         r1.recipient
             .parse::<age::x25519::Recipient>()
             .map_err(|e| eyre!("round-1 file from {} has a bad age recipient: {e}", r1.party))?;
@@ -1155,11 +1225,11 @@ fn main() -> Result<()> {
             )?;
             println!("wrote 3 key packages and group.json to {}", out.display());
         }
-        Cmd::DkgStart { order, party, parties, state, out } => {
+        Cmd::DkgStart { order, party, parties, state, out, event_key } => {
             if state.exists() {
                 return Err(eyre!("{} exists: one DKG per state file", state.display()));
             }
-            let (st, r1) = dkg_start(&order, &party, parties)?;
+            let (st, r1) = dkg_start(&order, &party, parties, &load_event_key(&event_key)?)?;
             write_secret_json(&state, &st)?;
             write_json(&out, &r1)?;
             println!(
@@ -1167,10 +1237,16 @@ fn main() -> Result<()> {
                 out.display()
             );
         }
-        Cmd::DkgRound2 { state, round1, out_dir } => {
+        Cmd::DkgRound2 { state, round1, expect_key, out_dir } => {
             let mut st: DkgState = read_json(&state)?;
             let others = round1.iter().map(read_json).collect::<Result<Vec<DkgRound1>>>()?;
-            let msgs = dkg_round2(&mut st, others)?;
+            let mut expect = BTreeMap::new();
+            for e in &expect_key {
+                let (p, k) =
+                    e.split_once('=').ok_or_else(|| eyre!("--expect-key wants <party>=<hex>"))?;
+                expect.insert(p.to_string(), k.to_string());
+            }
+            let msgs = dkg_round2(&mut st, others, &expect)?;
             replace_secret_json(&state, &st)?;
             for m in &msgs {
                 let p = out_dir.join(format!("{}-to-{}.dkg2.json", m.from, m.to));
@@ -2092,20 +2168,37 @@ mod tests {
 
     // ---- DKG over files, round-2 packages encrypted to each party ----
 
+    fn ek(seed: u8) -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
+    }
+    fn expect_all() -> BTreeMap<String, String> {
+        [("operator", 1u8), ("policy", 2), ("arbiter", 3)]
+            .iter()
+            .map(|(n, k)| (n.to_string(), hex::encode(ek(*k).verifying_key().to_bytes())))
+            .collect()
+    }
+    fn key_of(n: &str) -> ed25519_dalek::SigningKey {
+        ek(match n {
+            "operator" => 1,
+            "policy" => 2,
+            _ => 3,
+        })
+    }
+
     fn dkg_all(order: &str) -> Vec<(PartyKey, Group, String)> {
         let names: Vec<String> =
             ["operator", "policy", "arbiter"].iter().map(|s| s.to_string()).collect();
         let mut states = Vec::new();
         let mut r1s = Vec::new();
         for n in &names {
-            let (st, r1) = dkg_start(order, n, names.clone()).unwrap();
+            let (st, r1) = dkg_start(order, n, names.clone(), &key_of(n)).unwrap();
             states.push(st);
             r1s.push(r1);
         }
         let mut r2s = Vec::new();
         for st in states.iter_mut() {
             let others = r1s.iter().filter(|r| r.party != st.party).cloned().collect();
-            r2s.extend(dkg_round2(st, others).unwrap());
+            r2s.extend(dkg_round2(st, others, &expect_all()).unwrap());
         }
         states
             .iter()
@@ -2167,19 +2260,20 @@ mod tests {
     fn dkg_refuses_files_for_another_order_or_a_tampered_share() {
         let names: Vec<String> =
             ["operator", "policy", "arbiter"].iter().map(|s| s.to_string()).collect();
-        let (mut a, _) = dkg_start("OP-1", "operator", names.clone()).unwrap();
-        let (_, b1) = dkg_start("OP-2", "policy", names.clone()).unwrap();
-        let (_, c1) = dkg_start("OP-1", "arbiter", names.clone()).unwrap();
-        let err = dkg_round2(&mut a, vec![b1, c1]).err().unwrap();
+        let (mut a, _) = dkg_start("OP-1", "operator", names.clone(), &key_of("operator")).unwrap();
+        let (_, b1) = dkg_start("OP-2", "policy", names.clone(), &key_of("policy")).unwrap();
+        let (_, c1) = dkg_start("OP-1", "arbiter", names.clone(), &key_of("arbiter")).unwrap();
+        let err = dkg_round2(&mut a, vec![b1, c1], &expect_all()).err().unwrap();
         assert!(err.to_string().contains("not OP-1"), "{err}");
 
         // A round-2 file re-encrypted by someone else (valid age, wrong share) fails the VSS check.
-        let (mut a, a1) = dkg_start("OP-3", "operator", names.clone()).unwrap();
-        let (mut b, b1) = dkg_start("OP-3", "policy", names.clone()).unwrap();
-        let (mut c, c1) = dkg_start("OP-3", "arbiter", names.clone()).unwrap();
-        let _ = dkg_round2(&mut a, vec![b1.clone(), c1.clone()]).unwrap();
-        let from_b = dkg_round2(&mut b, vec![a1.clone(), c1.clone()]).unwrap();
-        let from_c = dkg_round2(&mut c, vec![a1.clone(), b1.clone()]).unwrap();
+        let (mut a, a1) =
+            dkg_start("OP-3", "operator", names.clone(), &key_of("operator")).unwrap();
+        let (mut b, b1) = dkg_start("OP-3", "policy", names.clone(), &key_of("policy")).unwrap();
+        let (mut c, c1) = dkg_start("OP-3", "arbiter", names.clone(), &key_of("arbiter")).unwrap();
+        let _ = dkg_round2(&mut a, vec![b1.clone(), c1.clone()], &expect_all()).unwrap();
+        let from_b = dkg_round2(&mut b, vec![a1.clone(), c1.clone()], &expect_all()).unwrap();
+        let from_c = dkg_round2(&mut c, vec![a1.clone(), b1.clone()], &expect_all()).unwrap();
         let to_a = |v: &Vec<DkgRound2>| {
             v.iter()
                 .find(|m| m.to == "operator")
@@ -2217,6 +2311,27 @@ mod tests {
         redirected.to = "operator".into();
         let err = dkg_finish(&a, vec![redirected, to_a(&from_c)]).err().unwrap();
         assert!(err.to_string().contains("cannot open"), "{err}");
+    }
+
+    #[test]
+    fn dkg_round1_files_must_be_signed_by_the_expected_event_key() {
+        let names: Vec<String> =
+            ["operator", "policy", "arbiter"].iter().map(|s| s.to_string()).collect();
+        let (mut a, _) =
+            dkg_start("OP-sig", "operator", names.clone(), &key_of("operator")).unwrap();
+        let (_, b1) = dkg_start("OP-sig", "policy", names.clone(), &key_of("policy")).unwrap();
+        // Someone else's key signs the arbiter's round-1 file.
+        let (_, c1) = dkg_start("OP-sig", "arbiter", names.clone(), &ek(9)).unwrap();
+        let err = dkg_round2(&mut a, vec![b1.clone(), c1], &expect_all()).err().unwrap();
+        assert!(err.to_string().contains("not the key you expect"), "{err}");
+        // A changed file no longer verifies.
+        let (mut a, _) =
+            dkg_start("OP-sig", "operator", names.clone(), &key_of("operator")).unwrap();
+        let (_, mut c1) =
+            dkg_start("OP-sig", "arbiter", names.clone(), &key_of("arbiter")).unwrap();
+        c1.recipient = b1.recipient.clone();
+        let err = dkg_round2(&mut a, vec![b1, c1], &expect_all()).err().unwrap();
+        assert!(err.to_string().contains("does not verify"), "{err}");
     }
 
     #[test]

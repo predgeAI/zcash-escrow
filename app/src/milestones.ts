@@ -73,7 +73,7 @@ export type OrderEvent =
    * to the group key its own DKG produced (`zescrow-frost escrow-check`) and that the DKG
    * transcript matches. Every field must equal the terms.
    */
-  | { type: "escrow_verified"; group_ak: string; dkg_transcript: string | null; escrow_address: string; escrow_ufvk: string };
+  | { type: "escrow_verified"; terms_sha256: string; group_ak: string; dkg_transcript: string | null; escrow_address: string; escrow_ufvk: string };
 
 export type Issuer = "operator" | "arbiter" | "policy";
 const ISSUERS: Issuer[] = ["operator", "arbiter", "policy"];
@@ -220,6 +220,9 @@ export function applyOrderEvent(state: OrderState, se: SignedOrderEvent): OrderS
   switch (ev.type) {
     case "funded": {
       if (s.status !== "created") illegal("order is already funded");
+      // DKG orders: the operator and the arbiter each signed the terms and checked the escrow first.
+      if (t.dkg_transcript && !(["operator", "arbiter"] as Issuer[]).every((i) => s.escrow_verified_by.includes(i)))
+        illegal("funding before the operator and the arbiter both signed escrow_verified");
       const paid = Date.parse(ev.paid_at);
       if (!Number.isFinite(paid) || paid > Date.parse(e.at) + 60_000) illegal("funding paid_at is missing or after the event");
       quoteOk(ev.quote, t, new Date(paid));
@@ -256,6 +259,7 @@ export function applyOrderEvent(state: OrderState, se: SignedOrderEvent): OrderS
     case "escrow_verified": {
       if (s.status !== "created") illegal("escrow_verified comes before funding");
       if (s.escrow_verified_by.includes(e.issuer)) illegal(`the ${e.issuer} already verified the escrow`);
+      if (ev.terms_sha256 !== s.terms_sha256) illegal("escrow_verified is for other terms");
       if (ev.group_ak !== t.group_ak || ev.escrow_address !== t.escrow_address || ev.escrow_ufvk !== t.escrow_ufvk)
         illegal("escrow_verified names another group key, address or UFVK than the terms");
       if ((ev.dkg_transcript ?? null) !== (t.dkg_transcript ?? null)) illegal("escrow_verified names another DKG transcript than the terms");

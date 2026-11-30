@@ -189,8 +189,9 @@ export function requestFunding(dir: string, quote: SignedQuote, maxUsdCents: num
   const o = loadOrderFile(file);
   const st = orderFileState(o, maxUsdCents);
   if (st.status !== "created") throw new Error(`order is ${st.status}`);
-  if (!st.escrow_verified_by.includes("operator"))
-    throw new Error("the operator has not signed escrow_verified yet: no payment request before the operator checked the escrow on its own machine");
+  for (const who of ["operator", "arbiter"] as Issuer[])
+    if (!st.escrow_verified_by.includes(who))
+      throw new Error(`the ${who} has not signed escrow_verified yet: no payment request before the operator and the arbiter each checked the escrow and signed the terms`);
   checkQuoteSources(quote);
   const zat = orderFundingZat(o.terms, quote);
   o.funding = { quote, requested_at: new Date().toISOString() };
@@ -588,7 +589,7 @@ export function verifyEscrow(orderPath: string, groupFile: string, keyPath: stri
   const transcript = readJson<{ dkg_transcript?: string }>(groupFile).dkg_transcript ?? null;
   if (transcript !== (t.dkg_transcript ?? null)) throw new Error(`your DKG transcript ${transcript} is not the terms' ${t.dkg_transcript}: do not fund`);
   say(frost(["escrow-check", "--group", groupFile, "--ufvk", t.escrow_ufvk, "--address", t.escrow_address, "--network", escrowNet()]).trim());
-  const se = signOrderEvent(st, { type: "escrow_verified", group_ak: ak, dkg_transcript: transcript, escrow_address: t.escrow_address, escrow_ufvk: t.escrow_ufvk }, issuer, eventKey(keyPath));
+  const se = signOrderEvent(st, { type: "escrow_verified", terms_sha256: st.terms_sha256, group_ak: ak, dkg_transcript: transcript, escrow_address: t.escrow_address, escrow_ufvk: t.escrow_ufvk }, issuer, eventKey(keyPath));
   applyOrderEvent(st, se);
   const out = join(outDir, `event-${se.envelope.seq}-escrow_verified-${issuer}.json`);
   writeJson(out, se);
@@ -639,6 +640,7 @@ function parseFlags(argv: string[], bool: string[] = []): Record<string, string[
 
 export const ORDER_USAGE = `order commands (each party runs only its own; ZESCROW_NETWORK=test|main selects the network):
   anyone    order event-key --out <pem>                                    new Ed25519 event key; prints the public key
+  anyone    order show-key --key <pem>                                     print an event key's public key
   anyone    order show --order <order.json> [--group <group.json>]         replay and verify the order; with --group, check the escrow
   policy    order create --dir <d> --config <cfg.json> --group <group.json> --policy-key <pem> --quote-key <pem> [--allow-mainnet]
   policy    order funding --dir <d> --quote-key <pem> (--prices <exchange>=<usd>... | --price-usd <n> on testnet)   fix the deposit; prints the payment request
@@ -673,6 +675,8 @@ export async function orderCli(argv: string[]) {
   switch (sub) {
     case "event-key":
       return void console.log(newEventKey(one("out")));
+    case "show-key":
+      return void console.log(eventKey(one("key")).pubHex);
     case "show":
       return showOrder(one("order"), max, f.group?.[0]);
     case "create":
