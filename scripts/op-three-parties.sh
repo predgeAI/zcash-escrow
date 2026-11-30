@@ -56,8 +56,18 @@ payout() {
   send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
 }
 
-# FROM=payouts resumes an existing run (RUN_DIR, ORDER_ID) after the preview event was recorded.
-if [ "${FROM:-}" != payouts ]; then
+# FROM=acceptance resumes a path-A run (RUN_DIR, ORDER_ID) at the acceptance payout.
+if [ "${FROM:-}" = acceptance ]; then
+  payout acceptance_payout operator "$OP"
+  step "summary"
+  z order show --order "$OD/order.json" --wallet "$OD/wallet"
+  echo "run directory: $RUN"
+  exit 0
+fi
+
+# FROM=payouts resumes an existing run (RUN_DIR, ORDER_ID) after the preview event was recorded;
+# FROM=dispute resumes a path-B run after the preview payout.
+if [ "${FROM:-}" != payouts ] && [ "${FROM:-}" != dispute ]; then
 step "$ORDER: event keys (each party on its own machine; only the public keys travel)"
 OPK=$(z order event-key --out "$OP/operator-ed25519.pem")
 ARK=$(z order event-key --out "$AR/arbiter-ed25519.pem")
@@ -116,6 +126,7 @@ z order funding --dir "$OD" --quote-key "$PO/quote-ed25519.pem" --price-usd "$PR
 ZAT=$(jq -r .zat "$OD/funding-request.json"); ESCROW=$(jq -r .address "$OD/funding-request.json")
 MEMO=$(jq -r .memo "$OD/funding-request.json")
 PAY=$ZAT; [ "$KIND" = C ] && PAY=$((ZAT + 10000))
+"$DT" wallet -w "$ROOT/.testnet-buyer" sync -s zecrocks >/dev/null
 "$DT" wallet -w "$ROOT/.testnet-buyer" send -i "$ROOT/.testnet-buyer/identity.age" --address "$ESCROW" --value "$PAY" --memo "$MEMO" -s zecrocks | tail -1
 if [ "$KIND" = C ]; then
   if z order wait-funding --dir "$OD" --policy-key "$PO/policy-ed25519.pem" 2>&1 | tail -1; then :; fi
@@ -130,15 +141,13 @@ fi
 z order wait-funding --dir "$OD" --policy-key "$PO/policy-ed25519.pem"
 send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
 
-
-
 step "operator: preview delivered (signed on the operator's machine)"
 z order event --order "$OP/order.json" --key "$OP/operator-ed25519.pem" --as operator --type preview_delivered \
   --evidence-text "preview link for $ORDER sent to the client (testnet run)" --note "seller sent the client a working preview link"
 send "$PO" "$OP"/event-*-preview_delivered.json
 z order add --dir "$OD" --events "$PO"/event-*-preview_delivered.json
 fi
-payout preview_payout operator "$OP"
+[ "${FROM:-}" = dispute ] || payout preview_payout operator "$OP"
 
 if [ "$KIND" = A ]; then
   step "operator: client accepted (signed on the operator's machine)"

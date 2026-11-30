@@ -1,0 +1,145 @@
+
+== OP4C-082277: event keys (each party on its own machine; only the public keys travel)
+  operator 8ea5d15062a04517febaff46d90e543944294e9e5e515ce95d2f200c68228fb2, arbiter f0544488dde5e52d546379b475802db0931e969178e8b7d6bc7bc878a0b055d8
+
+== DKG: every party creates its own share; round-2 files are encrypted to their addressee
+operator: DKG started for order OP4C-082277; send /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/operator/operator.dkg1.json to the other two parties
+policy: DKG started for order OP4C-082277; send /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/policy/policy.dkg1.json to the other two parties
+arbiter: DKG started for order OP4C-082277; send /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/arbiter/arbiter.dkg1.json to the other two parties
+  [chat] -> operator: policy.dkg1.json arbiter.dkg1.json 
+  [chat] -> policy: operator.dkg1.json arbiter.dkg1.json 
+  [chat] -> arbiter: operator.dkg1.json policy.dkg1.json 
+operator: wrote /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/operator/out/operator-to-arbiter.dkg2.json (encrypted to arbiter)
+operator: wrote /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/operator/out/operator-to-policy.dkg2.json (encrypted to policy)
+policy: wrote /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/policy/out/policy-to-arbiter.dkg2.json (encrypted to arbiter)
+policy: wrote /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/policy/out/policy-to-operator.dkg2.json (encrypted to operator)
+arbiter: wrote /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/arbiter/out/arbiter-to-operator.dkg2.json (encrypted to operator)
+arbiter: wrote /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/arbiter/out/arbiter-to-policy.dkg2.json (encrypted to policy)
+  [chat] -> operator: policy-to-operator.dkg2.json arbiter-to-operator.dkg2.json 
+  [chat] -> policy: operator-to-policy.dkg2.json arbiter-to-policy.dkg2.json 
+  [chat] -> arbiter: operator-to-arbiter.dkg2.json policy-to-arbiter.dkg2.json 
+{"group":"/Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/operator/group.json","group_ak":"10f7726a70709550a7e732012fd74722cf66e48652d6f8754153f9b349f09938","key":"/Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/operator/operator.key.json","order":"OP4C-082277","party":"operator","transcript":"23701a808d4a0cb76e4244e70bcd5dc28ae0b875209dfded08c81bf8f4f6b5a2"}
+{"group":"/Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/policy/group.json","group_ak":"10f7726a70709550a7e732012fd74722cf66e48652d6f8754153f9b349f09938","key":"/Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/policy/policy.key.json","order":"OP4C-082277","party":"policy","transcript":"23701a808d4a0cb76e4244e70bcd5dc28ae0b875209dfded08c81bf8f4f6b5a2"}
+{"group":"/Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/arbiter/group.json","group_ak":"10f7726a70709550a7e732012fd74722cf66e48652d6f8754153f9b349f09938","key":"/Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/arbiter/arbiter.key.json","order":"OP4C-082277","party":"arbiter","transcript":"23701a808d4a0cb76e4244e70bcd5dc28ae0b875209dfded08c81bf8f4f6b5a2"}
+  all three parties report the same group key and transcript
+
+== policy: create the order from the agreed config (addresses from the config, not from Predge's wallets)
+order OP4C-082277: $200.00, terms sha256 c9e80c1322abecac9dec38a9b3b3c924677bfc15dfa01e8c7391fbcd039b3581
+  escrow utest16f35kjafqgjtz6uggsjwphaj2m643qcxv5zyq2zzek4wuguypdlt046u75hkfvex333vkvm6zmehttq3c8ecxlsl6vpjry3xlsrg98pf
+  group key 10f7726a70709550a7e732012fd74722cf66e48652d6f8754153f9b349f09938 (escrow-check passed: UFVK and address belong to it)
+  send order.json (or terms.json) to the operator and the arbiter
+  [chat] -> operator: order.json 
+  [chat] -> arbiter: order.json 
+order OP4C-082277 (test): $200.00, status created, milestones {"preview":"locked","acceptance":"locked"}
+  terms sha256 c9e80c1322abecac9dec38a9b3b3c924677bfc15dfa01e8c7391fbcd039b3581
+  split 25% preview / 75% acceptance; cap checked: $200.00
+  seller utest197jhccyr9h55qx8603krk2ju9zvgnjstuj2uy0x9fsrm9jntdmxrdccl9syffa93d9csf7wew6czml70mryudvetjttza7vuusqckzuz
+  client refund utest1zp4373naexyut5gppxx4cyw09mh8876qhq6cyn0rnemy85s68rddcqrnht7lyvlyxz7gc9vk8cvp0zl4gh0g9su80swr8yfepgcr9j90
+  reserve utest103cv9dfmfqhkv8ptjlwmmyh84prafu3ktam8uva43sqckszt8jmdcafctrlx634sxaa2ucc5790t7q997juc2zje3ynxv6p7hqwvurq7
+  escrow utest16f35kjafqgjtz6uggsjwphaj2m643qcxv5zyq2zzek4wuguypdlt046u75hkfvex333vkvm6zmehttq3c8ecxlsl6vpjry3xlsrg98pf
+  group key 10f7726a70709550a7e732012fd74722cf66e48652d6f8754153f9b349f09938
+  event keys: operator 8ea5d15062a04517febaff46d90e543944294e9e5e515ce95d2f200c68228fb2, arbiter f0544488dde5e52d546379b475802db0931e969178e8b7d6bc7bc878a0b055d8, policy 4db46640dcf926dcc47a937fb223d2b04b08934c09ba77ba8c71a9cffd314b07; quote key 92485b746a86725b74ec8c98b3b950289f061b18996fb2dbac0a97febc2bedf1
+  escrow OK (Test): UFVK belongs to group key 10f7726a70709550a7e732012fd74722cf66e48652d6f8754153f9b349f09938, address belongs to that UFVK
+escrow OK (Test): UFVK belongs to group key 10f7726a70709550a7e732012fd74722cf66e48652d6f8754153f9b349f09938, address belongs to that UFVK
+order OP4C-082277: escrow_verified signed by the operator (terms sha256 c9e80c1322abecac9dec38a9b3b3c924677bfc15dfa01e8c7391fbcd039b3581); send /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/operator/event-1-escrow_verified-operator.json
+  [chat] -> policy: event-1-escrow_verified-operator.json 
+  added event 1 escrow_verified by the operator
+  [chat] -> arbiter: order.json 
+escrow OK (Test): UFVK belongs to group key 10f7726a70709550a7e732012fd74722cf66e48652d6f8754153f9b349f09938, address belongs to that UFVK
+order OP4C-082277: escrow_verified signed by the arbiter (terms sha256 c9e80c1322abecac9dec38a9b3b3c924677bfc15dfa01e8c7391fbcd039b3581); send /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/arbiter/event-2-escrow_verified-arbiter.json
+  [chat] -> policy: event-2-escrow_verified-arbiter.json 
+  added event 2 escrow_verified by the arbiter
+  [chat] -> operator: order.json 
+  [chat] -> arbiter: order.json 
+
+== policy: payment request; the client pays (testnet buyer wallet)
+order OP4C-082277: the client pays 0.05030000 TAZ ($200.00 at $4000.00/ZEC + 30000 zat network fee budget)
+  within 1800 s of the quote (2026-11-30T23:44:46.290Z), to utest16f35kjafqgjtz6uggsjwphaj2m643qcxv5zyq2zzek4wuguypdlt046u75hkfvex333vkvm6zmehttq3c8ecxlsl6vpjry3xlsrg98pf
+  payment request: zcash:?address=utest16f35kjafqgjtz6uggsjwphaj2m643qcxv5zyq2zzek4wuguypdlt046u75hkfvex333vkvm6zmehttq3c8ecxlsl6vpjry3xlsrg98pf&amount=0.0503&memo=emVzY3JvdyBmdW5kIE9QNEMtMDgyMjc3IHRlcm1zIGM5ZTgwYzEzMjJhYmVjYWM
+[2m2026-11-30T23:44:46.399798Z[0m [32m INFO[0m [2mzcash_devtool::remote[0m[2m:[0m Connecting to testnet.zec.rocks:443
+[2m2026-11-30T23:44:46.935346Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Sapling tree has 6 subtrees
+[2m2026-11-30T23:44:47.073225Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Orchard tree has 3 subtrees
+[2m2026-11-30T23:44:47.188835Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Ironwood tree has 20 subtrees
+[2m2026-11-30T23:44:47.313765Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Latest block height is 4682848
+[2m2026-11-30T23:44:47.338861Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Refreshing UTXOs for AccountUuid(daa3cbe6-1fa8-4ec6-86fc-634cf2d4b523) from height 0
+[2m2026-11-30T23:44:47.455018Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Fetching scan ranges
+[2m2026-11-30T23:44:47.455205Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Fetched 1 scan ranges
+[2m2026-11-30T23:44:47.455234Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Fetching ChainTip(4682845..4682849)
+[2m2026-11-30T23:44:48.020241Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Scanning ChainTip(4682845..4682849)
+[2m2026-11-30T23:44:48.277286Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Scan complete for range ChainTip(4682845..4682849); progress is 3137/3137
+[2m2026-11-30T23:44:48.277372Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Waiting for cached blocks to be deleted...
+[2m2026-11-30T23:44:48.309364Z[0m [32m INFO[0m [2mzcash_devtool::remote[0m[2m:[0m Connecting to testnet.zec.rocks:443
+7a03e4f5c639aa7160a8c2a0fd70fa49777b80bea16fc982e4ec6612dec3c6a8
+deposit not recorded as funding (over): the escrow holds 5040000 zat in 1 note(s) (5040000 zat in 7a03e4f5c639aa71…), expected exactly 5030000 zat in one note. Return it to the client: order reject-deposit --reason "over", then a return_deposit stage signed by the arbiter and the policy co-signer.
+order OP4C-082277: deposit rejected (over): 5040000 zat in 1 note(s) go back to utest1zp4373naexyut5gppxx4cyw09mh8876qhq6cyn0rnemy85s68rddcqrnht7lyvlyxz7gc9vk8cvp0zl4gh0g9su80swr8yfepgcr9j90
+  [chat] -> operator: order.json 
+  [chat] -> arbiter: order.json 
+
+== stage return_deposit: policy issues and builds; arbiter checks and commits just in time; policy packages and signs; arbiter signs
+order OP4C-082277: stage OP4C-082277/1-return_deposit issued by the policy, $0.00 at $4000.00/ZEC
+  pays buyer 5030000 zat; network fee 10000; change 0; memo "zescrow stage 4d9b8fc9ad1ce91e874a68c7b7728a89"
+order OP4C-082277: built /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/policy/order/stage-1.proven.pczt
+  stage OP4C-082277/1-return_deposit (deposit_returned), issued by the policy at 2026-11-30T23:48:32.564Z
+    pays 5030000 zat to the client refund address utest1zp4373naex…pgcr9j90
+    change 0 zat back to the escrow; network fee 10000 zat; memo "zescrow stage 4d9b8fc9ad1ce91e874a68c7b7728a89"
+    PCZT checked: every output opened and matched; sighash 47e454738b744df933cf8a67079a46d294cf0d686b888e11c664dec4f221f47a; 1 spend(s)
+  the transaction expires about 40 blocks (~50 min) after it was built: collect the signature shares before then
+  [chat] -> arbiter: order.json stage-1-return_deposit.json stage-1.proven.pczt 
+arbiter: order OP4C-082277
+  stage OP4C-082277/1-return_deposit (deposit_returned), issued by the policy at 2026-11-30T23:48:32.564Z
+    pays 5030000 zat to the client refund address utest1zp4373naex…pgcr9j90
+    change 0 zat back to the escrow; network fee 10000 zat; memo "zescrow stage 4d9b8fc9ad1ce91e874a68c7b7728a89"
+    PCZT checked: every output opened and matched; sighash 47e454738b744df933cf8a67079a46d294cf0d686b888e11c664dec4f221f47a; 1 spend(s)
+arbiter: 1 commitment(s): arbiter-s1-mx3x5o51wpbs6h.commit.json (public; the nonces stay in /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/arbiter/nonces)
+  [chat] -> policy: arbiter-s1-mx3x5o51wpbs6h.commit.json 
+policy: order OP4C-082277
+  stage OP4C-082277/1-return_deposit (deposit_returned), issued by the policy at 2026-11-30T23:48:32.564Z
+    pays 5030000 zat to the client refund address utest1zp4373naex…pgcr9j90
+    change 0 zat back to the escrow; network fee 10000 zat; memo "zescrow stage 4d9b8fc9ad1ce91e874a68c7b7728a89"
+    PCZT checked: every output opened and matched; sighash 47e454738b744df933cf8a67079a46d294cf0d686b888e11c664dec4f221f47a; 1 spend(s)
+policy: 1 commitment(s): policy-s1-mx3x5oma5041ze.commit.json (public; the nonces stay in /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277/policy/nonces)
+order OP4C-082277: 1 signing package(s) for sighash 47e454738b744df9…: package-1-0.json
+policy: order OP4C-082277
+  stage OP4C-082277/1-return_deposit (deposit_returned), issued by the policy at 2026-11-30T23:48:32.564Z
+    pays 5030000 zat to the client refund address utest1zp4373naex…pgcr9j90
+    change 0 zat back to the escrow; network fee 10000 zat; memo "zescrow stage 4d9b8fc9ad1ce91e874a68c7b7728a89"
+    PCZT checked: every output opened and matched; sighash 47e454738b744df933cf8a67079a46d294cf0d686b888e11c664dec4f221f47a; 1 spend(s)
+  signed: send policy-1-0.sigshare.json
+  [chat] -> arbiter: package-1-0.json 
+arbiter: order OP4C-082277
+  stage OP4C-082277/1-return_deposit (deposit_returned), issued by the policy at 2026-11-30T23:48:32.564Z
+    pays 5030000 zat to the client refund address utest1zp4373naex…pgcr9j90
+    change 0 zat back to the escrow; network fee 10000 zat; memo "zescrow stage 4d9b8fc9ad1ce91e874a68c7b7728a89"
+    PCZT checked: every output opened and matched; sighash 47e454738b744df933cf8a67079a46d294cf0d686b888e11c664dec4f221f47a; 1 spend(s)
+  signed: send arbiter-1-0.sigshare.json
+  try: arbiter signs the same stage a second time
+the nonces for s1-mx3x5o51wpbs6h were already used or are in use: ask for a package with a fresh commitment
+  [chat] -> policy: arbiter-1-0.sigshare.json 
+  aggregated spend cd8d9b7f… from policy + arbiter (verified against the rerandomized group key)
+  $ zcash-sign sign -i stage-1.proven.pczt -o stage-1.signed.pczt
+order OP4C-082277: stage OP4C-082277/1-return_deposit tx 7af421f2c4de64c6118e886b680dcf94d2469a07678acf33f94d748b7354e447 broadcast
+  waiting for the stage to be mined, testnet tip 4682860
+  waiting for the stage to be mined, testnet tip 4682861
+  mined at 4682863; milestones {"preview":"refunded","acceptance":"refunded"}, escrow 0.00000000 TAZ (empty, order closed)
+  send the updated order.json to the other parties
+  [chat] -> operator: order.json 
+  [chat] -> arbiter: order.json 
+
+== summary
+order OP4C-082277 (test): $200.00, status closed, milestones {"preview":"refunded","acceptance":"refunded"}
+  terms sha256 c9e80c1322abecac9dec38a9b3b3c924677bfc15dfa01e8c7391fbcd039b3581
+  split 25% preview / 75% acceptance; cap checked: $200.00
+  seller utest197jhccyr9h55qx8603krk2ju9zvgnjstuj2uy0x9fsrm9jntdmxrdccl9syffa93d9csf7wew6czml70mryudvetjttza7vuusqckzuz
+  client refund utest1zp4373naexyut5gppxx4cyw09mh8876qhq6cyn0rnemy85s68rddcqrnht7lyvlyxz7gc9vk8cvp0zl4gh0g9su80swr8yfepgcr9j90
+  reserve utest103cv9dfmfqhkv8ptjlwmmyh84prafu3ktam8uva43sqckszt8jmdcafctrlx634sxaa2ucc5790t7q997juc2zje3ynxv6p7hqwvurq7
+  escrow utest16f35kjafqgjtz6uggsjwphaj2m643qcxv5zyq2zzek4wuguypdlt046u75hkfvex333vkvm6zmehttq3c8ecxlsl6vpjry3xlsrg98pf
+  group key 10f7726a70709550a7e732012fd74722cf66e48652d6f8754153f9b349f09938
+  event keys: operator 8ea5d15062a04517febaff46d90e543944294e9e5e515ce95d2f200c68228fb2, arbiter f0544488dde5e52d546379b475802db0931e969178e8b7d6bc7bc878a0b055d8, policy 4db46640dcf926dcc47a937fb223d2b04b08934c09ba77ba8c71a9cffd314b07; quote key 92485b746a86725b74ec8c98b3b950289f061b18996fb2dbac0a97febc2bedf1
+  event 1 escrow_verified by the operator at 2026-11-30T23:44:43.862Z
+  event 2 escrow_verified by the arbiter at 2026-11-30T23:44:45.056Z
+  event 3 deposit_rejected by the policy at 2026-11-30T23:48:31.890Z
+  stage OP4C-082277/1-return_deposit: tx 7af421f2c4de64c6118e886b680dcf94d2469a07678acf33f94d748b7354e447 @4682863
+  on chain: OP4C-082277/1-return_deposit tx 7af421f2c4de64c6… mined at 4682863
+  on chain: the escrow holds 0 zat, as the order state says (tip 4682863)
+run directory: /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP4C-082277
+EXIT 0

@@ -290,21 +290,28 @@ steps in its own directory; everything exchanged is a public file.
 
 `scripts/op-three-parties.sh A|B` runs it on testnet with the three parties in three directories.
 
-**Public testnet, 1.12.2026** ($200 at a test price of $4,000/ZEC, deposit 5,030,000 zat each;
-logs `testnet-run-OP3A.log`, `testnet-run-OP3B.log`; each run was resumed once after fixing the
-script and the dummy-spend alpha, on the same funded escrow):
+**Public testnet, 1.12.2026, after the security fixes** ($200 at a test price of $4,000/ZEC; logs
+`testnet-run-OP4A.log`, `testnet-run-OP4B.log`, `testnet-run-OP4C.log`). Every order ran the
+signed DKG, `escrow_verified` by the operator and the arbiter before the payment request,
+just-in-time commitments, signer-side reference price, and `order show --wallet` at the end
+(every tx mined at the recorded height, escrow empty). Runs A and B were each resumed once on the
+same funded escrow (a dropped lightwalletd connection; a script edit during the run).
 
 | Order | Step | Signers | Tx (height) | Outputs |
 |---|---|---|---|---|
-| OP3A-079817 | fund | client | `1d58d8be6cdcb174c26aba1f1435d17d40845e7f9acb9d8f0f729f3eedb53de7` (4682748) | escrow 5,030,000 |
-| OP3A-079817 | preview 25% | operator + policy | `8797a469fdf78f9bf886eb3042a53787d340086dd58df73cf2ed8a85abd46689` (4682767) | seller 1,250,000, change 3,770,000, fee 10,000 |
-| OP3A-079817 | acceptance 75% | operator + policy | `3ea2e3525789387e89a31ea3485538e67e36f4adf5ded999933f5bf2a48e5f8c` (4682774) | seller 3,750,000, reserve 5,000, fee 15,000; escrow empty |
-| OP3B-079866 | fund | client | `8f0c48864d72b56cb8cfdbf22ecaddafd9307b42757f1b115688df61e0bd349b` (4682750) | escrow 5,030,000 |
-| OP3B-079866 | preview 25% | operator + policy | `ca17115f8ec26e0e8960875ff1bab04a725528c8bf7253c7badd04db4d1d59b3` (4682767) | seller 1,250,000, change 3,770,000, fee 10,000 |
-| OP3B-079866 | arbiter records the dispute and decides `refund_buyer`; then an acceptance payout to the seller is tried | arbiter (events) | (no tx) | refused: "the arbiter decided a refund: only the refund stage may run" |
-| OP3B-079866 | refund of the unpaid 75% | **arbiter + policy** (no operator) | `3f03fd1876f9aaebb13f2ddc6aeb93167cbdccf671f7f89571742afc04cbdd2f` (4682774) | client 3,750,000, reserve 5,000, fee 15,000; escrow empty |
+| OP4A-082077 | fund | client | `01ac0534622dd59e71841ae21473fc97653e9249d8bed1f25e3859ea9ba8be25` (4682843) | escrow 5,030,000 |
+| OP4A-082077 | preview 25% | operator + policy | `bd6a26af4c0c012565d50618a9ff3ea338fb6a4829d7d882e3abd3acf5a8825c` (4682855) | seller 1,250,000, change 3,770,000, fee 10,000 |
+| OP4A-082077 | acceptance 75% | operator + policy | `34122ef22d9474a2e371bee0e5ef1d578d6732f0341654c24e840dfdd9b110fb` (4682868) | seller 3,750,000, reserve 5,000, fee 15,000; escrow empty |
+| OP4B-082177 | fund | client | `bff5ace1d41aeaf9d89e697b7dda7f481ccd29e8257392be5eaca14910796fb8` (4682847) | escrow 5,030,000 |
+| OP4B-082177 | preview 25% | operator + policy | `b6eb25d73f1f50a39788c3881f804b78446e18eff9b224d7715419ae6ccfa452` (4682858) | seller 1,250,000, change 3,770,000, fee 10,000 |
+| OP4B-082177 | arbiter records the dispute and decides `refund_buyer`; then an acceptance payout to the seller is tried | arbiter (events) | (no tx) | refused: "the arbiter decided a refund: only the refund stage may run" |
+| OP4B-082177 | refund of the unpaid 75% | **arbiter + policy** (no operator) | `e31db10c54a59c380d56c3d47ea197b41625c1cdae3dd9e57470ec5e6cfc9c53` (4682868) | client 3,750,000, reserve 5,000, fee 15,000; escrow empty |
+| OP4C-082277 | client pays 5,040,000 (10,000 too much) | client | `7a03e4f5c639aa7160a8c2a0fd70fa49777b80bea16fc982e4ec6612dec3c6a8` | not recorded as funding: "deposit not recorded as funding (over)" |
+| OP4C-082277 | `deposit_rejected`, then `return_deposit` | **arbiter + policy** | `7af421f2c4de64c6118e886b680dcf94d2469a07678acf33f94d748b7354e447` (4682863) | client 5,030,000, fee 10,000; escrow empty |
 
-In both runs a second signature on an already signed stage was refused ("replay refused").
+In every payout a second signing run on the same commitment was refused ("nonces … already used").
+The first three-party runs (OP3A-079817, OP3B-079866, before these fixes) are in
+`testnet-run-OP3A.log` and `testnet-run-OP3B.log`.
 
 ## CrowdStore mode (marketplace-held keys, PriceLock via an exchange)
 

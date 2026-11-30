@@ -92,7 +92,17 @@ export async function waitChain(what: string, done: () => { ok: boolean; tip: nu
   const until = Date.now() + minutes * 60_000;
   let shown = 0;
   for (;;) {
-    const { ok, tip } = done();
+    let r: { ok: boolean; tip: number };
+    try {
+      r = done();
+    } catch (e) {
+      // A dropped lightwalletd connection is not a failure of the escrow: retry until the deadline.
+      if (!/transport error|Connection reset|timed out|Unavailable|broken pipe/i.test(String(e)) || Date.now() > until) throw e;
+      say(`  lightwalletd connection dropped while waiting for ${what}; retrying`);
+      await sleep(20_000);
+      continue;
+    }
+    const { ok, tip } = r;
     if (ok) return tip;
     if (Date.now() > until) throw new Error(`timed out after ${minutes} min waiting for ${what} (tip ${tip})`);
     if (tip !== shown) say(`  waiting for ${what}, testnet tip ${tip}`);
