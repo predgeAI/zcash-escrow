@@ -689,7 +689,7 @@ struct Checked {
     actions: u64,
     /// Shielded sighash, hex, computed by the `pczt` Signer role from this PCZT.
     sighash: String,
-    /// `alpha` of every spend that has one, hex.
+    /// `alpha` of every real (non-zero-value) spend, hex: the spends the FROST group signs.
     alphas: Vec<String>,
 }
 
@@ -873,11 +873,14 @@ fn check_pczt(pczt_bytes: &[u8], policy: &Policy) -> Result<Checked> {
                 None
             };
             // A spend whose value is not shown as zero counts as real (needing a signature).
-            if action.spend().value().is_none_or(|v| v.inner() > 0) {
+            // Only real spends need a FROST signature; a zero-value (dummy) spend is signed by
+            // the builder's dummy key, so its alpha is not listed.
+            let real = action.spend().value().is_none_or(|v| v.inner() > 0);
+            if real {
                 spends += 1;
-            }
-            if let Some(a) = action.spend().alpha() {
-                alphas.push(hex::encode(a.to_repr()));
+                if let Some(a) = action.spend().alpha() {
+                    alphas.push(hex::encode(a.to_repr()));
+                }
             }
             outs.push(VerifiedOutput {
                 pool,
