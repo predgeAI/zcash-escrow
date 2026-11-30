@@ -129,3 +129,16 @@ test("H3: escrow_verified must name exactly the terms' group key, transcript, ad
   s = applyOrderEvent(s, signOrderEvent(s, good, "arbiter", arb));
   assert.equal(applyOrderEvent(s, signOrderEvent(s, fund, "operator", op)).status, "funded");
 });
+
+test("M2: an event names its terms hash and network; one signed for other terms or another network is refused", () => {
+  const s = funded();
+  const se = signOrderEvent(s, { type: "preview_delivered", evidence_sha256: H, note: "p" }, "operator", op);
+  assert.equal(se.envelope.terms_sha256, s.terms_sha256);
+  // Same order id, other terms (e.g. a second escrow for a re-run order): the operator's event does not carry over.
+  const other = newOrder({ ...terms(), amount_usd_cents: 10_000 });
+  const forOther = signOrderEvent(other, { type: "dispute_opened", by: "buyer", reason: "x" }, "operator", op);
+  assert.throws(() => applyOrderEvent(s, { ...forOther, envelope: { ...forOther.envelope, seq: s.event_seq + 1 } }), /other terms|signature/);
+  const tampered = signOrderEvent(s, { type: "preview_delivered", evidence_sha256: H, note: "p" }, "operator", op);
+  tampered.envelope.network = "main";
+  assert.throws(() => applyOrderEvent(s, tampered), /network main/);
+});

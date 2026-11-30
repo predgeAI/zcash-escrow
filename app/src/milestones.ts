@@ -104,6 +104,10 @@ export function issuerKey(t: OrderTerms, issuer: Issuer): string {
 export interface OrderEnvelope {
   schema: typeof ORDER_EVENT_SCHEMA;
   order_id: string;
+  /** The terms this event is about, so an event cannot be replayed into another order's log. */
+  terms_sha256: string;
+  /** "main" | "test" | "regtest", from the escrow address. */
+  network: string;
   seq: number;
   at: string;
   event: OrderEvent;
@@ -187,13 +191,21 @@ export function newOrder(terms: OrderTerms, limits: OrderLimits = {}): OrderStat
   };
 }
 
+/** The network an escrow address is for, from its unified-address prefix. */
+export function networkOf(ua: string): string {
+  if (ua.startsWith("uregtest1")) return "regtest";
+  if (ua.startsWith("utest1")) return "test";
+  if (ua.startsWith("u1")) return "main";
+  return "unknown";
+}
+
 export const orderFundingZat = (t: OrderTerms, q: SignedQuote) => zatForFiat(t.amount_usd_cents, q.quote.price_micros) + t.network_fee_budget_zat;
 
 // ---------- events ----------
 
 export function signOrderEvent(state: OrderState, event: OrderEvent, issuer: Issuer, key: ArbiterKey, at = new Date()): SignedOrderEvent {
   const envelope: OrderEnvelope = {
-    schema: ORDER_EVENT_SCHEMA, order_id: state.terms.order_id, seq: state.event_seq + 1, at: at.toISOString(), event, issuer, issuer_pubkey: key.pubHex,
+    schema: ORDER_EVENT_SCHEMA, order_id: state.terms.order_id, terms_sha256: state.terms_sha256, network: networkOf(state.terms.escrow_address), seq: state.event_seq + 1, at: at.toISOString(), event, issuer, issuer_pubkey: key.pubHex,
   };
   return { envelope, signature: signCanonical(envelope, key) };
 }
@@ -202,6 +214,8 @@ export function applyOrderEvent(state: OrderState, se: SignedOrderEvent): OrderS
   const e = se.envelope;
   const t = state.terms;
   if (e.schema !== ORDER_EVENT_SCHEMA || e.order_id !== t.order_id) illegal("event is for another order");
+  if (e.terms_sha256 !== state.terms_sha256) illegal("event is for other terms");
+  if (e.network !== networkOf(t.escrow_address)) illegal(`event is for network ${e.network}, the escrow is on ${networkOf(t.escrow_address)}`);
   if (!ISSUERS.includes(e.issuer)) illegal("unknown issuer");
   const want = issuerKey(t, e.issuer);
   if (e.issuer_pubkey !== want || !verifyCanonical(e, se.signature, want)) illegal(`event signature is not the ${e.issuer}'s`);
