@@ -2172,6 +2172,17 @@ mod tests {
     }
 
     #[test]
+    fn only_real_spends_alphas_are_listed() {
+        // The stage fixture has 3 actions: one real spend of the escrow note and two dummy spends,
+        // each with its own alpha. Only the real spend needs a FROST signature.
+        let c =
+            check_pczt(STAGE, &stage_pol(Some(STAGE_UFVK), ChangeAmount::Exact(280_000))).unwrap();
+        assert_eq!(c.actions, 3);
+        assert_eq!(c.alphas.len(), 1);
+        assert!(c.expiry_height > 0);
+    }
+
+    #[test]
     fn staged_payout_change_amount_must_match() {
         for amount in
             [ChangeAmount::Exact(279_999), ChangeAmount::Exact(280_001), ChangeAmount::Min(280_001)]
