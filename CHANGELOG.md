@@ -4,6 +4,14 @@
 
 ### Added
 
+- Security fixes for three-machine milestone orders (review of PR #5): nonces written once (0600,
+  0700 dir) and claimed atomically, just-in-time commitments; signer-side reference price
+  (mandatory on mainnet), median-of-3 quotes on mainnet, per-stage zat cap; Orchard-only escrow
+  check on a given network; DKG round-1 files signed with event keys; `escrow_verified` by the
+  operator and the arbiter before funding; events bound to the terms hash and network; no
+  dispute or refund of payable milestones after acceptance; ledger pinning one sighash per
+  stage; funding from one exact deposit note, `deposit_rejected` + `return_deposit` otherwise;
+  `--allow-mainnet` / `--network` on signing; `order show --wallet` checks recorded txs on chain.
 - Milestone orders on three machines (`zescrow order ...`, `app/src/order-files.ts`,
   `scripts/op-three-parties.sh`). Each party (operator, policy co-signer, arbiter) runs only its
   own steps in its own directory and exchanges public files: DKG files, events, stage
