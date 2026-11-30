@@ -331,21 +331,42 @@ fn check_parties(names: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Write a secret file readable only by its owner.
+/// Create a new secret file readable only by its owner. Refuses to overwrite an existing file
+/// (`create_new`), so a key share, a DKG state or a nonces file is never silently replaced.
 fn write_secret_json<T: Serialize>(p: &PathBuf, v: &T) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = p.parent() {
-        fs::create_dir_all(dir)?;
+        create_private_dir(dir)?;
     }
     let mut f = fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(p)
-        .wrap_err_with(|| format!("writing {}", p.display()))?;
+        .wrap_err_with(|| format!("creating {} (it must not exist yet)", p.display()))?;
     f.write_all(serde_json::to_string_pretty(v)?.as_bytes())?;
+    f.sync_all()?;
+    Ok(())
+}
+
+/// Replace a secret file this command owns (the DKG state between steps): write a new file with
+/// mode 0600 next to it, then rename it over the old one.
+fn replace_secret_json<T: Serialize>(p: &PathBuf, v: &T) -> Result<()> {
+    let tmp = p.with_extension("tmp");
+    let _ = fs::remove_file(&tmp);
+    write_secret_json(&tmp, v)?;
+    fs::rename(&tmp, p)?;
+    Ok(())
+}
+
+/// A directory for secrets: created with mode 0700 when new. An existing directory keeps its mode.
+fn create_private_dir(dir: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    if dir.as_os_str().is_empty() || dir.exists() {
+        return Ok(());
+    }
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     Ok(())
 }
 
@@ -1109,7 +1130,7 @@ fn main() -> Result<()> {
             let mut st: DkgState = read_json(&state)?;
             let others = round1.iter().map(read_json).collect::<Result<Vec<DkgRound1>>>()?;
             let msgs = dkg_round2(&mut st, others)?;
-            write_secret_json(&state, &st)?;
+            replace_secret_json(&state, &st)?;
             for m in &msgs {
                 let p = out_dir.join(format!("{}-to-{}.dkg2.json", m.from, m.to));
                 write_json(&p, m)?;
@@ -1117,6 +1138,12 @@ fn main() -> Result<()> {
             }
         }
         Cmd::DkgFinish { state, round2, key_out, group_out } => {
+            if key_out.exists() {
+                return Err(eyre!(
+                    "{} exists: refusing to overwrite a key share",
+                    key_out.display()
+                ));
+            }
             let st: DkgState = read_json(&state)?;
             let msgs = round2.iter().map(read_json).collect::<Result<Vec<DkgRound2>>>()?;
             let (key, group) = dkg_finish(&st, msgs)?;
