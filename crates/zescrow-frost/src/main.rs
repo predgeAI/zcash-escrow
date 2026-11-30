@@ -25,7 +25,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Trusted-dealer 2-of-3 key generation (MVP only; DKG is milestone 2).
+    /// Trusted-dealer 2-of-3 key generation, for tests and demos only: the machine that runs it
+    /// sees every share. Real orders use dkg-start / dkg-round2 / dkg-finish.
     /// Writes buyer.key.json, seller.key.json, arbiter.key.json and group.json.
     Keygen {
         #[arg(long)]
@@ -34,6 +35,69 @@ enum Cmd {
         /// mode uses operator,policy,arbiter.
         #[arg(long, value_delimiter = ',', default_value = "buyer,seller,arbiter")]
         parties: Vec<String>,
+    },
+    /// DKG step 1 (each party, on its own machine): start a 2-of-3 distributed key generation for
+    /// one order. Writes the secret DKG state (keep it, never send it) and a public round-1 file
+    /// to send to the other two parties. Nobody, the coordinator included, ever sees another
+    /// party's key share.
+    DkgStart {
+        /// The order (escrow) this key is for; every DKG file is bound to it.
+        #[arg(long)]
+        order: String,
+        /// This party's name, one of --parties.
+        #[arg(long)]
+        party: String,
+        /// The three share holders, in identifier order (the same list on every machine).
+        #[arg(long, value_delimiter = ',', default_value = "operator,policy,arbiter")]
+        parties: Vec<String>,
+        /// Secret DKG state (written with mode 0600; deleted by dkg-finish).
+        #[arg(long)]
+        state: PathBuf,
+        /// Public round-1 file to send to the other parties.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// DKG step 2: read the other two parties' round-1 files and write one round-2 file for each
+    /// of them, encrypted to that party's own X25519 (age) key from its round-1 file. The files
+    /// are safe to send over chat or email: only the addressee can open its file.
+    DkgRound2 {
+        #[arg(long)]
+        state: PathBuf,
+        /// The other parties' round-1 files.
+        #[arg(long, num_args = 1..)]
+        round1: Vec<PathBuf>,
+        /// Directory for the round-2 files (`<from>-to-<to>.dkg2.json`).
+        #[arg(long)]
+        out_dir: PathBuf,
+    },
+    /// DKG step 3: decrypt the two round-2 files addressed to this party, check each against its
+    /// sender's round-1 commitment, and write this party's key share and the public group file.
+    /// Prints the group key and a transcript hash that all three parties must compare.
+    DkgFinish {
+        #[arg(long)]
+        state: PathBuf,
+        /// The two round-2 files addressed to this party.
+        #[arg(long, num_args = 1..)]
+        round2: Vec<PathBuf>,
+        /// This party's key share (secret, written with mode 0600).
+        #[arg(long)]
+        key_out: PathBuf,
+        /// The public group file.
+        #[arg(long)]
+        group_out: PathBuf,
+    },
+    /// Check, before anyone pays, that an escrow's UFVK belongs to this FROST group (its Orchard
+    /// `ak` is the group key) and that the escrow address is an external address of that UFVK.
+    EscrowCheck {
+        /// group.json, or give --group-ak.
+        #[arg(long, conflicts_with = "group_ak")]
+        group: Option<PathBuf>,
+        #[arg(long)]
+        group_ak: Option<String>,
+        #[arg(long)]
+        ufvk: String,
+        #[arg(long)]
+        address: String,
     },
     /// Print the group verifying key (Orchard/Ironwood `ak`) as hex.
     Ak {
@@ -202,6 +266,262 @@ struct Commitment {
 struct Share {
     identifier: rp::Identifier,
     share: rp::round2::SignatureShare,
+}
+
+const DKG1_SCHEMA: &str = "zescrow.dkg-round1/1";
+const DKG2_SCHEMA: &str = "zescrow.dkg-round2/1";
+
+/// Public DKG round-1 message: the party's commitment and the key its round-2 messages go to.
+#[derive(Serialize, Deserialize, Clone)]
+struct DkgRound1 {
+    schema: String,
+    order: String,
+    parties: Vec<String>,
+    party: String,
+    identifier: rp::Identifier,
+    package: rp::keys::dkg::round1::Package,
+    /// age X25519 recipient (`age1...`) for the round-2 messages to this party.
+    recipient: String,
+}
+
+/// Secret DKG state, kept on the party's own machine between the three steps.
+#[derive(Serialize, Deserialize)]
+struct DkgState {
+    order: String,
+    parties: Vec<String>,
+    party: String,
+    identifier: rp::Identifier,
+    /// age X25519 identity (`AGE-SECRET-KEY-1...`) that opens this party's round-2 messages.
+    age_identity: String,
+    own_round1: DkgRound1,
+    round1_secret: Option<rp::keys::dkg::round1::SecretPackage>,
+    round2_secret: Option<rp::keys::dkg::round2::SecretPackage>,
+    /// The other parties' round-1 messages, by party name.
+    round1: BTreeMap<String, DkgRound1>,
+}
+
+/// DKG round-2 message from one party to another: the round-2 package, encrypted to the
+/// addressee's age recipient (hex of the binary age file).
+#[derive(Serialize, Deserialize)]
+struct DkgRound2 {
+    schema: String,
+    order: String,
+    from: String,
+    to: String,
+    ciphertext: String,
+}
+
+/// Identifier of a party: its 1-based position in the party list (the dealer's default list).
+fn party_identifier(parties: &[String], party: &str) -> Result<rp::Identifier> {
+    let i = parties
+        .iter()
+        .position(|p| p == party)
+        .ok_or_else(|| eyre!("party {party} is not one of {}", parties.join(",")))?;
+    rp::Identifier::try_from(i as u16 + 1).map_err(|e| eyre!("{e:?}"))
+}
+
+fn check_parties(names: &[String]) -> Result<()> {
+    let unique: std::collections::BTreeSet<_> = names.iter().collect();
+    if names.len() != 3
+        || unique.len() != 3
+        || names.iter().any(|n| n.is_empty() || n.contains(['/', '.']))
+    {
+        return Err(eyre!("--parties wants three distinct plain names"));
+    }
+    Ok(())
+}
+
+/// Write a secret file readable only by its owner.
+fn write_secret_json<T: Serialize>(p: &PathBuf, v: &T) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(dir) = p.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(p)
+        .wrap_err_with(|| format!("writing {}", p.display()))?;
+    f.write_all(serde_json::to_string_pretty(v)?.as_bytes())?;
+    Ok(())
+}
+
+/// Hash every party compares at the end of the DKG: the order, the party list and all three
+/// round-1 messages (commitments and age recipients). Equal hashes mean every party built its
+/// share from the same broadcast; a substituted round-1 file shows up as a different hash.
+fn dkg_transcript(state: &DkgState) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"zescrow-dkg-transcript/1\0");
+    h.update(state.order.as_bytes());
+    h.update(b"\0");
+    for name in &state.parties {
+        let r1 = if *name == state.party { &state.own_round1 } else { &state.round1[name] };
+        h.update(name.as_bytes());
+        h.update(b"\0");
+        h.update(serde_json::to_string(&r1.package)?.as_bytes());
+        h.update(b"\0");
+        h.update(r1.recipient.as_bytes());
+        h.update(b"\0");
+    }
+    Ok(hex::encode(h.finalize()))
+}
+
+fn dkg_start(order: &str, party: &str, parties: Vec<String>) -> Result<(DkgState, DkgRound1)> {
+    use age::secrecy::ExposeSecret;
+    check_parties(&parties)?;
+    if order.is_empty() || order.chars().any(|c| !(c.is_ascii_alphanumeric() || "_.-".contains(c)))
+    {
+        return Err(eyre!("--order must be [A-Za-z0-9_.-]+"));
+    }
+    let identifier = party_identifier(&parties, party)?;
+    let (secret, package) =
+        rp::keys::dkg::part1(identifier, 3, 2, thread_rng()).map_err(|e| eyre!("{e:?}"))?;
+    let age_id = age::x25519::Identity::generate();
+    let r1 = DkgRound1 {
+        schema: DKG1_SCHEMA.into(),
+        order: order.into(),
+        parties: parties.clone(),
+        party: party.into(),
+        identifier,
+        package,
+        recipient: age_id.to_public().to_string(),
+    };
+    let state = DkgState {
+        order: order.into(),
+        parties,
+        party: party.into(),
+        identifier,
+        age_identity: age_id.to_string().expose_secret().to_string(),
+        own_round1: r1.clone(),
+        round1_secret: Some(secret),
+        round2_secret: None,
+        round1: BTreeMap::new(),
+    };
+    Ok((state, r1))
+}
+
+fn dkg_round2(state: &mut DkgState, others: Vec<DkgRound1>) -> Result<Vec<DkgRound2>> {
+    let secret = state
+        .round1_secret
+        .take()
+        .ok_or_else(|| eyre!("DKG round 2 already done for this state"))?;
+    let mut by_id = BTreeMap::new();
+    for r1 in others {
+        if r1.schema != DKG1_SCHEMA {
+            return Err(eyre!("not a DKG round-1 file"));
+        }
+        if r1.order != state.order || r1.parties != state.parties {
+            return Err(eyre!(
+                "round-1 file from {} is for order {} with parties {}, not {} with {}",
+                r1.party,
+                r1.order,
+                r1.parties.join(","),
+                state.order,
+                state.parties.join(",")
+            ));
+        }
+        if r1.party == state.party {
+            return Err(eyre!("give the other parties' round-1 files, not this party's own"));
+        }
+        if r1.identifier != party_identifier(&state.parties, &r1.party)? {
+            return Err(eyre!("round-1 file from {} has the wrong identifier", r1.party));
+        }
+        r1.recipient
+            .parse::<age::x25519::Recipient>()
+            .map_err(|e| eyre!("round-1 file from {} has a bad age recipient: {e}", r1.party))?;
+        if state.round1.insert(r1.party.clone(), r1.clone()).is_some() {
+            return Err(eyre!("two round-1 files from {}", r1.party));
+        }
+        by_id.insert(r1.identifier, r1.package);
+    }
+    if state.round1.len() != state.parties.len() - 1 {
+        return Err(eyre!("need the round-1 files of both other parties"));
+    }
+    let (secret2, packages) = rp::keys::dkg::part2(secret, &by_id).map_err(|e| eyre!("{e:?}"))?;
+    state.round2_secret = Some(secret2);
+    let mut out = Vec::new();
+    for r1 in state.round1.values() {
+        let pkg = packages
+            .get(&r1.identifier)
+            .ok_or_else(|| eyre!("no round-2 package for {}", r1.party))?;
+        let recipient: age::x25519::Recipient = r1.recipient.parse().map_err(|e| eyre!("{e}"))?;
+        let ct = age::encrypt(&recipient, serde_json::to_string(pkg)?.as_bytes())
+            .map_err(|e| eyre!("encrypting to {}: {e}", r1.party))?;
+        out.push(DkgRound2 {
+            schema: DKG2_SCHEMA.into(),
+            order: state.order.clone(),
+            from: state.party.clone(),
+            to: r1.party.clone(),
+            ciphertext: hex::encode(ct),
+        });
+    }
+    Ok(out)
+}
+
+fn dkg_finish(state: &DkgState, msgs: Vec<DkgRound2>) -> Result<(PartyKey, Group)> {
+    let secret2 = state.round2_secret.as_ref().ok_or_else(|| eyre!("run dkg-round2 first"))?;
+    let identity: age::x25519::Identity =
+        state.age_identity.parse().map_err(|e| eyre!("bad age identity in state: {e}"))?;
+    let mut round2 = BTreeMap::new();
+    for m in msgs {
+        if m.schema != DKG2_SCHEMA || m.order != state.order {
+            return Err(eyre!("round-2 file is not for order {}", state.order));
+        }
+        if m.to != state.party {
+            return Err(eyre!(
+                "round-2 file from {} is addressed to {}, not {}",
+                m.from,
+                m.to,
+                state.party
+            ));
+        }
+        let sender = state
+            .round1
+            .get(&m.from)
+            .ok_or_else(|| eyre!("round-2 file from unknown party {}", m.from))?;
+        let plain = age::decrypt(&identity, &hex::decode(m.ciphertext.trim())?)
+            .map_err(|e| eyre!("cannot open the round-2 file from {}: {e}", m.from))?;
+        let pkg: rp::keys::dkg::round2::Package = serde_json::from_slice(&plain)?;
+        if round2.insert(sender.identifier, pkg).is_some() {
+            return Err(eyre!("two round-2 files from {}", m.from));
+        }
+    }
+    if round2.len() != state.parties.len() - 1 {
+        return Err(eyre!("need the round-2 files from both other parties"));
+    }
+    let round1: BTreeMap<_, _> =
+        state.round1.values().map(|r| (r.identifier, r.package.clone())).collect();
+    // part3 checks every received secret share against its sender's round-1 commitment.
+    let (key_package, public_key_package) =
+        rp::keys::dkg::part3(secret2, &round1, &round2).map_err(|e| eyre!("DKG failed: {e:?}"))?;
+    let mut parties = BTreeMap::new();
+    for name in &state.parties {
+        parties.insert(name.clone(), party_identifier(&state.parties, name)?);
+    }
+    Ok((
+        PartyKey { party: state.party.clone(), identifier: state.identifier, key_package },
+        Group { threshold: 2, parties, public_key_package },
+    ))
+}
+
+/// The escrow's UFVK must carry the group's `ak`, and the address must be one of its external
+/// addresses. Returns the UFVK's network.
+fn escrow_check(group_ak: &[u8], ufvk: &str, address: &str) -> Result<String> {
+    use zcash_address::unified::{Encoding, Ufvk};
+    let (net, _) = Ufvk::decode(ufvk.trim()).map_err(|e| eyre!("not a UFVK: {e}"))?;
+    let c = ChangePolicy::from_ufvk(ufvk, ChangeAmount::Min(0))?;
+    c.check_group_ak(group_ak)?;
+    let receiver = orchard_receiver(address)?;
+    let addr = Option::from(orchard::Address::from_raw_address_bytes(&receiver))
+        .ok_or_else(|| eyre!("escrow address has an invalid Orchard receiver"))?;
+    if c.external.diversifier_index(&addr).is_none() {
+        return Err(eyre!("the escrow address is not an address of this UFVK"));
+    }
+    Ok(format!("{net:?}"))
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(p: &PathBuf) -> Result<T> {
@@ -745,9 +1065,7 @@ fn sign_pczt(
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Keygen { out, parties: names } => {
-            if names.len() != 3 || names.iter().any(|n| n.is_empty() || n.contains(['/', '.'])) {
-                return Err(eyre!("--parties wants three plain names"));
-            }
+            check_parties(&names)?;
             let (shares, pubkeys) = rp::keys::generate_with_dealer(
                 3,
                 2,
@@ -760,7 +1078,7 @@ fn main() -> Result<()> {
                 // KeyPackage::try_from runs the VSS check of the share against its commitment.
                 let key_package =
                     rp::keys::KeyPackage::try_from(share).map_err(|e| eyre!("{e:?}"))?;
-                write_json(
+                write_secret_json(
                     &out.join(format!("{name}.key.json")),
                     &PartyKey { party: name.into(), identifier: id, key_package },
                 )?;
@@ -771,6 +1089,63 @@ fn main() -> Result<()> {
                 &Group { threshold: 2, parties, public_key_package: pubkeys },
             )?;
             println!("wrote 3 key packages and group.json to {}", out.display());
+        }
+        Cmd::DkgStart { order, party, parties, state, out } => {
+            if state.exists() {
+                return Err(eyre!("{} exists: one DKG per state file", state.display()));
+            }
+            let (st, r1) = dkg_start(&order, &party, parties)?;
+            write_secret_json(&state, &st)?;
+            write_json(&out, &r1)?;
+            println!(
+                "{party}: DKG started for order {order}; send {} to the other two parties",
+                out.display()
+            );
+        }
+        Cmd::DkgRound2 { state, round1, out_dir } => {
+            let mut st: DkgState = read_json(&state)?;
+            let others = round1.iter().map(read_json).collect::<Result<Vec<DkgRound1>>>()?;
+            let msgs = dkg_round2(&mut st, others)?;
+            write_secret_json(&state, &st)?;
+            for m in &msgs {
+                let p = out_dir.join(format!("{}-to-{}.dkg2.json", m.from, m.to));
+                write_json(&p, m)?;
+                println!("{}: wrote {} (encrypted to {})", st.party, p.display(), m.to);
+            }
+        }
+        Cmd::DkgFinish { state, round2, key_out, group_out } => {
+            let st: DkgState = read_json(&state)?;
+            let msgs = round2.iter().map(read_json).collect::<Result<Vec<DkgRound2>>>()?;
+            let (key, group) = dkg_finish(&st, msgs)?;
+            let ak =
+                group.public_key_package.verifying_key().serialize().map_err(|e| eyre!("{e:?}"))?;
+            write_secret_json(&key_out, &key)?;
+            write_json(&group_out, &group)?;
+            let transcript = dkg_transcript(&st)?;
+            // The state holds this party's secret polynomial; the key share replaces it.
+            fs::remove_file(&state)?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "order": st.order, "party": st.party, "group_ak": hex::encode(ak), "transcript": transcript,
+                    "key": key_out.display().to_string(), "group": group_out.display().to_string(),
+                })
+            );
+        }
+        Cmd::EscrowCheck { group, group_ak, ufvk, address } => {
+            let ak = match (group, group_ak) {
+                (Some(g), None) => {
+                    let g: Group = read_json(&g)?;
+                    g.public_key_package.verifying_key().serialize().map_err(|e| eyre!("{e:?}"))?
+                }
+                (None, Some(h)) => hex::decode(h.trim())?,
+                _ => return Err(eyre!("give --group or --group-ak")),
+            };
+            let net = escrow_check(&ak, &ufvk, &address)?;
+            println!(
+                "escrow OK ({net}): UFVK belongs to group key {}, address belongs to that UFVK",
+                hex::encode(ak)
+            );
         }
         Cmd::Ak { group } => {
             let g: Group = read_json(&group)?;
@@ -1634,6 +2009,148 @@ mod tests {
             &alpha,
         )
         .unwrap_err();
+        assert!(err.to_string().contains("not this FROST group's key"), "{err}");
+    }
+
+    // ---- DKG over files, round-2 packages encrypted to each party ----
+
+    fn dkg_all(order: &str) -> Vec<(PartyKey, Group, String)> {
+        let names: Vec<String> =
+            ["operator", "policy", "arbiter"].iter().map(|s| s.to_string()).collect();
+        let mut states = Vec::new();
+        let mut r1s = Vec::new();
+        for n in &names {
+            let (st, r1) = dkg_start(order, n, names.clone()).unwrap();
+            states.push(st);
+            r1s.push(r1);
+        }
+        let mut r2s = Vec::new();
+        for st in states.iter_mut() {
+            let others = r1s.iter().filter(|r| r.party != st.party).cloned().collect();
+            r2s.extend(dkg_round2(st, others).unwrap());
+        }
+        states
+            .iter()
+            .map(|st| {
+                let mine = r2s
+                    .iter()
+                    .filter(|m| m.to == st.party)
+                    .map(|m| serde_json::from_str(&serde_json::to_string(m).unwrap()).unwrap())
+                    .collect();
+                let (k, g) = dkg_finish(st, mine).unwrap();
+                (k, g, dkg_transcript(st).unwrap())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dkg_gives_every_party_the_same_group_and_any_two_shares_sign() {
+        let out = dkg_all("OP-dkg-test");
+        let ak = |g: &Group| g.public_key_package.verifying_key().serialize().unwrap();
+        assert!(out.iter().all(|(_, g, t)| ak(g) == ak(&out[0].1) && *t == out[0].2));
+        assert_eq!(
+            out.iter().map(|(k, _, _)| k.party.as_str()).collect::<Vec<_>>(),
+            ["operator", "policy", "arbiter"]
+        );
+        // Any two shares make a signature that verifies under the rerandomized group key.
+        for pair in [[0, 1], [0, 2], [1, 2]] {
+            let msg = [0x42u8; 32];
+            let mut rng = thread_rng();
+            let mut nonces = BTreeMap::new();
+            let mut comms = BTreeMap::new();
+            for &i in &pair {
+                let (n, c) = rp::round1::commit(out[i].0.key_package.signing_share(), &mut rng);
+                nonces.insert(i, n);
+                comms.insert(out[i].0.identifier, c);
+            }
+            let pkg = rp::SigningPackage::new(comms, &msg);
+            let g = &out[0].1;
+            let params =
+                rp::RandomizedParams::new(g.public_key_package.verifying_key(), &pkg, &mut rng)
+                    .unwrap();
+            let mut shares = BTreeMap::new();
+            for &i in &pair {
+                let s = sign_share(
+                    &pkg,
+                    &nonces[&i],
+                    &out[i].0.key_package,
+                    *params.randomizer(),
+                    &msg,
+                )
+                .unwrap();
+                shares.insert(out[i].0.identifier, s);
+            }
+            let sig = rp::aggregate(&pkg, &shares, &g.public_key_package, &params).unwrap();
+            params.randomized_verifying_key().verify(&msg, &sig).unwrap();
+        }
+    }
+
+    #[test]
+    fn dkg_refuses_files_for_another_order_or_a_tampered_share() {
+        let names: Vec<String> =
+            ["operator", "policy", "arbiter"].iter().map(|s| s.to_string()).collect();
+        let (mut a, _) = dkg_start("OP-1", "operator", names.clone()).unwrap();
+        let (_, b1) = dkg_start("OP-2", "policy", names.clone()).unwrap();
+        let (_, c1) = dkg_start("OP-1", "arbiter", names.clone()).unwrap();
+        let err = dkg_round2(&mut a, vec![b1, c1]).err().unwrap();
+        assert!(err.to_string().contains("not OP-1"), "{err}");
+
+        // A round-2 file re-encrypted by someone else (valid age, wrong share) fails the VSS check.
+        let (mut a, a1) = dkg_start("OP-3", "operator", names.clone()).unwrap();
+        let (mut b, b1) = dkg_start("OP-3", "policy", names.clone()).unwrap();
+        let (mut c, c1) = dkg_start("OP-3", "arbiter", names.clone()).unwrap();
+        let _ = dkg_round2(&mut a, vec![b1.clone(), c1.clone()]).unwrap();
+        let from_b = dkg_round2(&mut b, vec![a1.clone(), c1.clone()]).unwrap();
+        let from_c = dkg_round2(&mut c, vec![a1.clone(), b1.clone()]).unwrap();
+        let to_a = |v: &Vec<DkgRound2>| {
+            v.iter()
+                .find(|m| m.to == "operator")
+                .map(|m| DkgRound2 {
+                    schema: m.schema.clone(),
+                    order: m.order.clone(),
+                    from: m.from.clone(),
+                    to: m.to.clone(),
+                    ciphertext: m.ciphertext.clone(),
+                })
+                .unwrap()
+        };
+        let mut forged = to_a(&from_c);
+        forged.from = "policy".into(); // c's share presented as b's
+        let err = dkg_finish(&a, vec![forged, to_a(&from_c)]).err().unwrap();
+        assert!(
+            err.to_string().contains("two round-2 files") || err.to_string().contains("DKG failed"),
+            "{err}"
+        );
+        let mut wrong = to_a(&from_b);
+        wrong.from = "arbiter".into();
+        let mut right_c = to_a(&from_c);
+        right_c.from = "policy".into();
+        let err = dkg_finish(&a, vec![wrong, right_c]).err().unwrap();
+        assert!(err.to_string().contains("DKG failed"), "{err}");
+        // A round-2 file for someone else does not open.
+        let for_c = from_b.iter().find(|m| m.to == "arbiter").unwrap();
+        let mut redirected = DkgRound2 {
+            schema: for_c.schema.clone(),
+            order: for_c.order.clone(),
+            from: "policy".into(),
+            to: "operator".into(),
+            ciphertext: for_c.ciphertext.clone(),
+        };
+        redirected.to = "operator".into();
+        let err = dkg_finish(&a, vec![redirected, to_a(&from_c)]).err().unwrap();
+        assert!(err.to_string().contains("cannot open"), "{err}");
+    }
+
+    #[test]
+    fn escrow_check_binds_address_and_ufvk_to_the_group_key() {
+        const UFVK: &str = "uviewtest10hzn9jvakhmy9g9cj20hk70nh9ag6c979qygzfz4szkw9t646s5r8xqztph20ktsyde65ryvmepeattend5e60r9g25xaezp4qt49dtsx97wzxnetnwvja2dfdppcs9mfwydjjgknng8axhmexcaufnewcs0pal42dq8768vq8ds2akn7qdceks0lm8sx";
+        const AK: &str = "ad137afd46427f569102c6345611e25398e6a8d44e92f256fb43ec36e7cde22f";
+        const ESCROW: &str = "utest10p9pflqy4kz3h5j0xkyh0pw7lems6anqdyurl98gqwydjsf9kxe8lkuel44fc7kmaaht2x4mqtpda3486gypk6vdl45r7uz8xgaqdgx8";
+        const OTHER: &str = "utest103cv9dfmfqhkv8ptjlwmmyh84prafu3ktam8uva43sqckszt8jmdcafctrlx634sxaa2ucc5790t7q997juc2zje3ynxv6p7hqwvurq7";
+        escrow_check(&hex::decode(AK).unwrap(), UFVK, ESCROW).unwrap();
+        let err = escrow_check(&hex::decode(AK).unwrap(), UFVK, OTHER).unwrap_err();
+        assert!(err.to_string().contains("not an address of this UFVK"), "{err}");
+        let err = escrow_check(&[7u8; 32], UFVK, ESCROW).unwrap_err();
         assert!(err.to_string().contains("not this FROST group's key"), "{err}");
     }
 }

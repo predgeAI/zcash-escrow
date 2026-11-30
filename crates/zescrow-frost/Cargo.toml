@@ -25,3 +25,6 @@ orchard = { version = "0.16", default-features = false, features = ["std"] }
 # Output recovery from the note itself (esk, pk_d), and the alpha encoding; the versions orchard 0.16 uses.
 zcash_note_encryption = "0.5.1"
 ff = { version = "0.14", default-features = false }
+# DKG round-2 packages go to each party encrypted to its own X25519 key (age format, no plugins).
+age = { version = "0.12", default-features = false }
+sha2 = "0.10"
