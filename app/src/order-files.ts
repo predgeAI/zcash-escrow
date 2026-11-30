@@ -1,0 +1,605 @@
+// Milestone orders run by three parties on three machines (path OP for real orders).
+//
+// Each party keeps its own directory and runs only its own steps. Everything that travels between
+// the machines is a public file, sent by chat or email:
+//   operator (e.g. ZEC Order Pay): a FROST share from the DKG and an Ed25519 event key. Signs
+//     preview_delivered, accepted and dispute_opened, and co-signs payouts it checked itself.
+//   policy (Predge, also the coordinator): a FROST share, an Ed25519 key and the quote key. Keeps
+//     order.json and the escrow's view-only wallet, records the deposit, issues stage instructions,
+//     builds and broadcasts the transactions, and co-signs only what the order state allows.
+//   arbiter: a FROST share and an Ed25519 key. Decides disputes and, when the operator is the
+//     seller and does not act, co-signs the refund with the policy co-signer.
+// FROST shares come from `zescrow-frost dkg-start / dkg-round2 / dkg-finish`, so no machine ever
+// holds two of them. Commitments, signing packages and signature shares are public.
+//
+// One payout (stage), with the operator and the policy co-signer:
+//   operator  order commit            -> operator-<id>.commit.json       (any time before; reusable pool)
+//   policy    order stage / build     -> stage-<n>-<kind>.json, stage-<n>.proven.pczt
+//   policy    order commit / package  -> package-<n>-<i>.json
+//   policy    order sign              -> policy-<n>-<i>.sigshare.json
+//   operator  order sign              -> operator-<n>-<i>.sigshare.json  (checks everything itself)
+//   policy    order finish            -> aggregates, broadcasts, records the stage in order.json
+
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { basename, dirname, join } from "node:path";
+import {
+  DEFAULT_MAX_ORDER_USD_CENTS, ORDER_NETWORK_FEE_BUDGET_ZAT, ORDER_SCHEMA, applyOrderEvent, applyOrderStage, checkOrderStage,
+  newOrder, orderFundingZat, planOrderStage, replayOrder, signOrderEvent, signOrderStage,
+  type Issuer, type OrderEvent, type OrderStageKind, type OrderState, type OrderTerms, type SignedOrderEvent, type SignedOrderStage,
+} from "./milestones.ts";
+import { balance, escrowFromGroup, fmt, minedHeight, waitChain, zip321Uri } from "./escrow.ts";
+import { checkPayout, signPayout, type Expect, type PayoutCheck } from "./payout-check.ts";
+import { signQuote, type SignedQuote } from "./pricelock.ts";
+import { LIGHTWALLETD, MAINNET, NETWORK, devtool, frost, say, zcashSign } from "./tools.ts";
+import { canonical, loadArbiterKey, sha256, type ArbiterKey } from "./verdict.ts";
+
+export const ORDER_FILE_SCHEMA = "predge.zescrow.order-file/1";
+const PACKAGE_SCHEMA = "predge.zescrow.order-package/1";
+const SIGSHARE_SCHEMA = "predge.zescrow.order-sigshare/1";
+/** A signer other than the coordinator may sign this long after the instruction was issued. */
+const SIGNER_MAX_DELAY_S = 6 * 3600;
+
+export interface StageRecord { after_event: number; stage: SignedOrderStage; txid: string; height?: number }
+/** The public order log every party keeps a copy of; each party re-verifies it on every command. */
+export interface OrderFile {
+  schema: typeof ORDER_FILE_SCHEMA;
+  terms: OrderTerms;
+  events: SignedOrderEvent[];
+  stages: StageRecord[];
+  funding?: { quote: SignedQuote; requested_at: string; seen_at?: string; fund_txid?: string; fund_height?: number };
+}
+
+/** What Predge and the operator agree in writing before an order's escrow is created. */
+export interface OrderConfig {
+  order_id: string;
+  amount_usd_cents: number;
+  seller_address: string;
+  buyer_refund_address: string;
+  reserve_address: string;
+  operator_pubkey: string;
+  arbiter_pubkey: string;
+  split?: { preview: number; acceptance: number };
+  definitions?: { preview: string; acceptance: string };
+  quote_max_age_s?: number;
+  price_tolerance_bps?: number;
+}
+
+// ---------- files ----------
+
+const readJson = <T>(p: string): T => JSON.parse(readFileSync(p, "utf8")) as T;
+const writeJson = (p: string, v: unknown) => {
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, JSON.stringify(v, null, 2) + "\n");
+};
+
+export const loadOrderFile = (p: string): OrderFile => {
+  const o = readJson<OrderFile>(p);
+  if (o.schema !== ORDER_FILE_SCHEMA) throw new Error(`${p} is not an order file`);
+  return o;
+};
+
+/** Replay and re-verify every signature in the order log, under this party's own cap. */
+export function orderFileState(o: OrderFile, maxUsdCents = DEFAULT_MAX_ORDER_USD_CENTS): OrderState {
+  return replayOrder(o.terms, o.events, o.stages.map((r) => ({ after_event: r.after_event, stage: r.stage })), { max_usd_cents: maxUsdCents });
+}
+
+function needMainnetFlag(allow: boolean) {
+  if (MAINNET && !allow) throw new Error("this touches Zcash mainnet: add --allow-mainnet");
+}
+
+/** A unified address on this network (re-encoding it for the network must give it back unchanged). */
+function checkAddress(what: string, ua: string) {
+  let same = false;
+  try { same = frost(["reencode", "--value", ua, "--network", MAINNET ? "main" : "test"]).trim() === ua; } catch { /* below */ }
+  if (!same) throw new Error(`${what} is not a ${NETWORK === "main" ? "mainnet" : "testnet"} unified address: ${ua}`);
+}
+
+// ---------- keys ----------
+
+/** A new Ed25519 event key, written with mode 0600; refuses to overwrite one. Returns the public key, hex. */
+export function newEventKey(path: string): string {
+  if (existsSync(path)) throw new Error(`${path} exists: refusing to overwrite a key`);
+  mkdirSync(dirname(path), { recursive: true });
+  const { privateKey } = generateKeyPairSync("ed25519");
+  writeFileSync(path, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+  return loadArbiterKey(path).pubHex;
+}
+
+function eventKey(path: string): ArbiterKey {
+  if (!existsSync(path)) throw new Error(`no event key at ${path} (create one with \`order event-key --out ${path}\`)`);
+  return loadArbiterKey(path);
+}
+
+/** A ZEC/USD quote at a hand-set price, signed with the quote key. */
+export function handSetQuote(quoteKeyPath: string, priceUsd: number): SignedQuote {
+  const micros = Math.round(priceUsd * 1e6);
+  return signQuote(eventKey(quoteKeyPath), micros, new Date(), [{ name: "hand-set", price_micros: micros }]);
+}
+
+// ---------- coordinator (policy co-signer): create, fund ----------
+
+export function createOrderFile(dir: string, cfg: OrderConfig, opts: { group: string; policyKey: string; quoteKey: string; maxUsdCents: number; allowMainnet: boolean }): OrderFile {
+  needMainnetFlag(opts.allowMainnet);
+  const file = join(dir, "order.json");
+  if (existsSync(file)) throw new Error(`${file} exists`);
+  for (const k of ["seller_address", "buyer_refund_address", "reserve_address"] as const) checkAddress(k, cfg[k]);
+  const policy = eventKey(opts.policyKey);
+  const quote = eventKey(opts.quoteKey);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "group.json"), readFileSync(opts.group));
+  // Validate the agreed terms (cap included) before creating the view-only wallet.
+  const terms = (g: { ak: string; address: string; ufvk: string }): OrderTerms => ({
+    schema: ORDER_SCHEMA, order_id: cfg.order_id, amount_usd_cents: cfg.amount_usd_cents,
+    split: cfg.split ?? { preview: 2_500, acceptance: 7_500 },
+    definitions: cfg.definitions ?? {
+      preview: "preview delivered: the seller sends the client a working preview link",
+      acceptance: "accepted: the client confirms in writing that the final work matches the spec",
+    },
+    seller_address: cfg.seller_address, buyer_refund_address: cfg.buyer_refund_address, reserve_address: cfg.reserve_address,
+    escrow_address: g.address, escrow_ufvk: g.ufvk, group_ak: g.ak,
+    operator_pubkey: cfg.operator_pubkey, arbiter_pubkey: cfg.arbiter_pubkey, quote_pubkey: quote.pubHex, policy_pubkey: policy.pubHex,
+    quote_max_age_s: cfg.quote_max_age_s ?? 900, price_tolerance_bps: cfg.price_tolerance_bps ?? 100,
+    network_fee_budget_zat: ORDER_NETWORK_FEE_BUDGET_ZAT,
+  });
+  newOrder(terms({ ak: "-", address: "u-escrow-placeholder", ufvk: "-" }), { max_usd_cents: opts.maxUsdCents });
+  const g = escrowFromGroup(join(dir, "group.json"), join(dir, "wallet"), `escrow-${cfg.order_id}`);
+  const o: OrderFile = { schema: ORDER_FILE_SCHEMA, terms: terms(g), events: [], stages: [] };
+  newOrder(o.terms, { max_usd_cents: opts.maxUsdCents });
+  writeJson(file, o);
+  writeJson(join(dir, "terms.json"), o.terms);
+  say(`order ${cfg.order_id}: $${(cfg.amount_usd_cents / 100).toFixed(2)}, terms sha256 ${sha256(canonical(o.terms))}`);
+  say(`  escrow ${g.address}`);
+  say(`  group key ${g.ak} (escrow-check passed: UFVK and address belong to it)`);
+  say(`  send order.json (or terms.json) to the operator and the arbiter`);
+  return o;
+}
+
+/** Fix the deposit at a fresh quote and print the payment request for the client. */
+export function requestFunding(dir: string, quote: SignedQuote, maxUsdCents: number): { zat: number; uri: string } {
+  const file = join(dir, "order.json");
+  const o = loadOrderFile(file);
+  const st = orderFileState(o, maxUsdCents);
+  if (st.status !== "created") throw new Error(`order is ${st.status}`);
+  const zat = orderFundingZat(o.terms, quote);
+  o.funding = { quote, requested_at: new Date().toISOString() };
+  writeJson(file, o);
+  const uri = zip321Uri([{ to: o.terms.escrow_address, amount_zat: zat, memo: `zescrow fund ${o.terms.order_id} terms ${sha256(canonical(o.terms)).slice(0, 16)}` }]);
+  say(`order ${o.terms.order_id}: the client pays ${fmt(zat)} ($${(o.terms.amount_usd_cents / 100).toFixed(2)} at $${(quote.quote.price_micros / 1e6).toFixed(2)}/ZEC + ${o.terms.network_fee_budget_zat} zat network fee budget)`);
+  say(`  within ${o.terms.quote_max_age_s} s of the quote (${quote.quote.issued_at}), to ${o.terms.escrow_address}`);
+  say(`  payment request: ${uri}`);
+  writeJson(join(dir, "funding-request.json"), { order_id: o.terms.order_id, address: o.terms.escrow_address, zat, uri, quote_issued_at: quote.quote.issued_at });
+  return { zat, uri };
+}
+
+/** Wait for the deposit in the view-only wallet, then record the funded event (signed by the policy key). */
+export async function waitFunding(dir: string, policyKey: string, maxUsdCents: number, allowMainnet: boolean): Promise<SignedOrderEvent> {
+  needMainnetFlag(allowMainnet);
+  const file = join(dir, "order.json");
+  let o = loadOrderFile(file);
+  if (!o.funding) throw new Error("no funding request: run `order funding` first");
+  const need = orderFundingZat(o.terms, o.funding.quote);
+  const w = join(dir, "wallet");
+  await waitChain(`a deposit of ${fmt(need)} to appear`, () => { const b = balance(w); return { ok: b.total >= need, tip: b.tip }; }, 24 * 60);
+  o = loadOrderFile(file);
+  o.funding!.seen_at ??= new Date().toISOString();
+  writeJson(file, o);
+  say(`  deposit seen at ${o.funding!.seen_at}`);
+  let b = balance(w);
+  await waitChain(`the deposit to be spendable (10 confirmations)`, () => { b = balance(w); return { ok: b.ironwood >= need, tip: b.tip }; }, 120);
+  const txs = JSON.parse(devtool(["wallet", "-w", w, "list-tx", "--json"], { quiet: true }).trim().split("\n").pop()!) as { txid: string; mined_height: number | null }[];
+  const fund = txs.find((t) => t.mined_height !== null);
+  o.funding!.fund_txid = fund?.txid;
+  o.funding!.fund_height = fund ? minedHeight(w, fund.txid) : undefined;
+  const st = orderFileState(o, maxUsdCents);
+  const se = signOrderEvent(st, { type: "funded", funded_zat: b.ironwood, quote: o.funding!.quote, paid_at: o.funding!.seen_at!, fund_txid: fund?.txid }, "policy", eventKey(policyKey));
+  applyOrderEvent(st, se);
+  o.events.push(se);
+  writeJson(file, o);
+  writeJson(join(dir, `event-${se.envelope.seq}-funded.json`), se);
+  say(`order ${o.terms.order_id}: funded with ${fmt(b.ironwood)}, tx ${fund?.txid} @${o.funding!.fund_height}; event ${se.envelope.seq} recorded`);
+  return se;
+}
+
+// ---------- events and stage instructions (any issuer, any machine) ----------
+
+export interface EventArgs {
+  type: OrderEvent["type"];
+  evidence?: string;
+  evidenceText?: string;
+  note?: string;
+  by?: "buyer" | "seller";
+  reason?: string[];
+  decision?: "release_seller" | "refund_buyer";
+}
+
+function buildEvent(a: EventArgs): OrderEvent {
+  const ev = () => {
+    if (a.evidence) return sha256(readFileSync(a.evidence));
+    if (a.evidenceText) return sha256(Buffer.from(a.evidenceText, "utf8"));
+    throw new Error(`${a.type} needs --evidence <file> or --evidence-text <text> (only the SHA-256 is recorded)`);
+  };
+  switch (a.type) {
+    case "preview_delivered":
+    case "accepted":
+      if (!a.note) throw new Error(`${a.type} needs --note`);
+      return { type: a.type, evidence_sha256: ev(), note: a.note };
+    case "dispute_opened":
+      if (a.by !== "buyer" && a.by !== "seller") throw new Error("dispute_opened needs --by buyer|seller");
+      if (!a.reason?.length) throw new Error("dispute_opened needs --reason");
+      return { type: "dispute_opened", by: a.by, reason: a.reason.join("; ") };
+    case "dispute_resolved":
+      if (a.decision !== "release_seller" && a.decision !== "refund_buyer") throw new Error("dispute_resolved needs --decision release_seller|refund_buyer");
+      if (!a.reason?.length) throw new Error("dispute_resolved needs at least one --reason");
+      return { type: "dispute_resolved", decision: a.decision, reasons: a.reason };
+    default:
+      throw new Error(`${a.type}: the funded event is recorded by \`order wait-funding\``);
+  }
+}
+
+/** Sign the next event on this party's own copy of the order; writes event-<seq>-<type>.json. */
+export function signEventFile(orderPath: string, keyPath: string, issuer: Issuer, a: EventArgs, outDir: string, maxUsdCents: number): string {
+  const o = loadOrderFile(orderPath);
+  const st = orderFileState(o, maxUsdCents);
+  const se = signOrderEvent(st, buildEvent(a), issuer, eventKey(keyPath));
+  const next = applyOrderEvent(st, se);
+  const out = join(outDir, `event-${se.envelope.seq}-${a.type}.json`);
+  writeJson(out, se);
+  say(`order ${o.terms.order_id}: event ${se.envelope.seq} ${a.type} signed by the ${issuer}; sha256 ${sha256(canonical(se.envelope))}`);
+  say(`  milestones after it: ${JSON.stringify(next.shares)}${next.disputed ? ", dispute open" : ""}${next.refund_due ? ", refund due" : ""}`);
+  say(`  send ${out}`);
+  return out;
+}
+
+/** Coordinator: append signed events (each checked against the replayed state) to order.json. */
+export function addEvents(dir: string, files: string[], maxUsdCents: number) {
+  const file = join(dir, "order.json");
+  const o = loadOrderFile(file);
+  let st = orderFileState(o, maxUsdCents);
+  for (const f of files) {
+    const se = readJson<SignedOrderEvent>(f);
+    st = applyOrderEvent(st, se);
+    o.events.push(se);
+    say(`  added event ${se.envelope.seq} ${se.envelope.event.type} by the ${se.envelope.issuer}`);
+  }
+  writeJson(file, o);
+}
+
+/** Plan the next stage on this party's own copy and sign the instruction; writes stage-<seq>-<kind>.json. */
+export function signStageFile(orderPath: string, keyPath: string, issuer: Issuer, stage: OrderStageKind, quote: SignedQuote, outDir: string, maxUsdCents: number): string {
+  const o = loadOrderFile(orderPath);
+  const st = orderFileState(o, maxUsdCents);
+  const ss = signOrderStage(planOrderStage(st, { stage, quote, issuer }), eventKey(keyPath));
+  const ins = ss.instruction;
+  const out = join(outDir, `stage-${ins.seq}-${stage}.json`);
+  writeJson(out, ss);
+  say(`order ${o.terms.order_id}: stage ${ins.stage_id} issued by the ${issuer}, $${(ins.fiat_usd_cents / 100).toFixed(2)} at $${(quote.quote.price_micros / 1e6).toFixed(2)}/ZEC`);
+  say(`  pays ${ins.payments.map((p) => `${p.party} ${p.zat}`).join(", ")} zat; network fee ${ins.network_fee_zat}; change ${ins.change?.zat ?? 0}; memo "${ins.memo}"`);
+  return out;
+}
+
+// ---------- the payout: build, commit, package, sign, finish ----------
+
+const stageSeq = (ss: SignedOrderStage) => ss.instruction.seq;
+
+/**
+ * A signer's check of a stage: re-plan it from its own replica (order state, signatures, one shot
+ * per stage) and check the PCZT's outputs against it. The coordinator checks the quote's age at
+ * this moment; another signer, who may answer hours later, checks it at the instruction's
+ * issued_at, which must be at most SIGNER_MAX_DELAY_S old (the transaction expires sooner anyway).
+ */
+export function checkStage(o: OrderFile, ss: SignedOrderStage, pczt: string, opts: { maxUsdCents: number; signed?: string[]; coordinator: boolean }): { expect: Expect; check: PayoutCheck } {
+  const st = orderFileState(o, opts.maxUsdCents);
+  const issued = new Date(ss.instruction.issued_at);
+  const age = (Date.now() - issued.getTime()) / 1000;
+  if (!Number.isFinite(age) || age < -60) throw new Error("instruction is dated in the future");
+  if (!opts.coordinator && age > SIGNER_MAX_DELAY_S) throw new Error(`instruction is ${Math.round(age / 60)} min old: ask for a new one`);
+  const e = checkOrderStage(st, ss, { signed: opts.signed, now: opts.coordinator ? new Date() : issued });
+  const expect: Expect = { to: e.to, min: e.min, max: e.max, memo: e.memo, exact: e.exact, change: e.change };
+  return { expect, check: checkPayout(pczt, expect, o.terms.group_ak) };
+}
+
+function describe(o: OrderFile, ss: SignedOrderStage, c: PayoutCheck) {
+  const ins = ss.instruction;
+  const who = (to: string) => (to === o.terms.seller_address ? "seller" : to === o.terms.buyer_refund_address ? "client refund address" : to === o.terms.reserve_address ? "reserve" : "UNKNOWN");
+  say(`  stage ${ins.stage_id} (${ins.transition.event}), issued by the ${ins.issuer} at ${ins.issued_at}`);
+  for (const p of ins.payments) say(`    pays ${p.zat} zat to the ${who(p.to)} ${p.to.slice(0, 16)}…${p.to.slice(-8)}`);
+  say(`    change ${ins.change?.zat ?? 0} zat back to the escrow; network fee ${c.fee} zat; memo "${ins.memo}"`);
+  say(`    PCZT checked: every output opened and matched; sighash ${c.sighash}; ${c.alphas.length} spend(s)`);
+}
+
+/** Coordinator: build and prove the PCZT for a stage from the escrow's view-only wallet. */
+export async function buildStage(dir: string, stagePath: string, maxUsdCents: number, allowMainnet: boolean): Promise<string> {
+  needMainnetFlag(allowMainnet);
+  const o = loadOrderFile(join(dir, "order.json"));
+  const ss = readJson<SignedOrderStage>(stagePath);
+  const st = orderFileState(o, maxUsdCents);
+  checkOrderStage(st, ss);
+  const ins = ss.instruction;
+  const w = join(dir, "wallet");
+  await waitChain(`the escrow's ${fmt(st.escrow_zat)} to be spendable`, () => { const b = balance(w); return { ok: b.ironwood >= st.escrow_zat, tip: b.tip }; }, 120);
+  const out = join(dir, `stage-${ins.seq}.pczt`);
+  const uri = zip321Uri(ins.payments.map((p, i) => ({ to: p.to, amount_zat: p.zat, memo: i === 0 ? ins.memo : `${ins.memo} ${p.party}` })));
+  devtool(["pczt", "-w", w, "create", "--payment-uri", uri, "--target-note-count", "1", "--output", out], { quiet: true });
+  const proven = out.replace(/\.pczt$/, ".proven.pczt");
+  devtool(["pczt", "-w", w, "prove", out, "--output", proven], { quiet: true });
+  const { check } = checkStage(o, ss, proven, { maxUsdCents, coordinator: true });
+  say(`order ${o.terms.order_id}: built ${proven}`);
+  describe(o, ss, check);
+  say("  the transaction expires about 40 blocks (~50 min) after it was built: collect the signature shares before then");
+  return proven;
+}
+
+interface KeyFile { party: string; identifier: string }
+const keyInfo = (keyPath: string) => readJson<KeyFile>(keyPath);
+
+/** Any signer: make `count` fresh commitments (secret nonces stay in <dir>/nonces). Public files to send. */
+export function commitPool(keyPath: string, dir: string, count: number): string[] {
+  const { party } = keyInfo(keyPath);
+  const out: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    const commit = join(dir, `${party}-${id}.commit.json`);
+    frost(["commit", "--key", keyPath, "--nonces-out", join(dir, "nonces", `${id}.json`), "--commitments-out", commit]);
+    out.push(commit);
+  }
+  say(`${party}: ${count} commitment(s): ${out.map((f) => basename(f)).join(", ")} (public; the nonces stay in ${join(dir, "nonces")})`);
+  return out;
+}
+
+/** Coordinator: one signing package per spend from two parties' commitments (one commitment per spend each). */
+export function makePackages(dir: string, stagePath: string, pczt: string, commits: string[], maxUsdCents: number): string[] {
+  const o = loadOrderFile(join(dir, "order.json"));
+  const ss = readJson<SignedOrderStage>(stagePath);
+  const { check } = checkStage(o, ss, pczt, { maxUsdCents, coordinator: true });
+  const byId = new Map<string, string[]>();
+  for (const c of commits) {
+    const id = readJson<{ identifier: string }>(c).identifier;
+    byId.set(id, [...(byId.get(id) ?? []), c]);
+  }
+  if (byId.size !== 2) throw new Error("give the commitments of exactly two parties");
+  const lists = [...byId.values()];
+  if (lists.some((l) => l.length < check.alphas.length)) throw new Error(`each party needs ${check.alphas.length} commitment(s), one per spend`);
+  const out: string[] = [];
+  check.alphas.forEach((alpha, i) => {
+    const tmp = join(dir, `.package-${stageSeq(ss)}-${i}.frost.json`);
+    frost(["package", "--message", check.sighash, "--commitments", lists[0][i], lists[1][i], "--out", tmp]);
+    const p = join(dir, `package-${stageSeq(ss)}-${i}.json`);
+    writeJson(p, { schema: PACKAGE_SCHEMA, order_id: o.terms.order_id, stage_id: ss.instruction.stage_id, sighash: check.sighash, alpha, package: readJson(tmp) });
+    rmSync(tmp);
+    for (const l of lists) renameUsed(l[i]);
+    out.push(p);
+  });
+  say(`order ${o.terms.order_id}: ${out.length} signing package(s) for sighash ${check.sighash.slice(0, 16)}…: ${out.map((f) => basename(f)).join(", ")}`);
+  return out;
+}
+
+function renameUsed(f: string) {
+  const used = join(dirname(f), "used");
+  mkdirSync(used, { recursive: true });
+  if (existsSync(f)) renameSync(f, join(used, basename(f)));
+}
+
+const ledgerPath = (dir: string) => join(dir, "signed-stages.json");
+const signedStages = (dir: string): string[] => (existsSync(ledgerPath(dir)) ? readJson<string[]>(ledgerPath(dir)) : []);
+
+/**
+ * Any signer, on its own machine with its own share: check the stage and the PCZT against its own
+ * copy of the order, then produce one signature share per package with `zescrow-frost sign-pczt`.
+ * The nonces are found by matching this party's commitment inside the package, and are deleted.
+ * A stage this signer already signed is refused (ledger in <dir>/signed-stages.json).
+ */
+export function signStage(opts: { order: string; stage: string; pczt: string; key: string; packages: string[]; dir: string; maxUsdCents: number; coordinator: boolean }): string[] {
+  const o = loadOrderFile(opts.order);
+  const ss = readJson<SignedOrderStage>(opts.stage);
+  const me = keyInfo(opts.key);
+  const ledger = signedStages(opts.dir);
+  const { expect, check } = checkStage(o, ss, opts.pczt, { maxUsdCents: opts.maxUsdCents, signed: ledger, coordinator: opts.coordinator });
+  say(`${me.party}: order ${o.terms.order_id}`);
+  describe(o, ss, check);
+  const groupAk = frost(["ak", "--group", groupFor(opts)]).trim();
+  if (groupAk !== o.terms.group_ak) throw new Error(`this key's group ${groupAk} is not the order's escrow group ${o.terms.group_ak}`);
+  const mine = readdirSync(opts.dir).filter((f) => f.startsWith(`${me.party}-`) && f.endsWith(".commit.json")).map((f) => join(opts.dir, f));
+  const used = join(opts.dir, "used");
+  if (existsSync(used)) mine.push(...readdirSync(used).filter((f) => f.startsWith(`${me.party}-`) && f.endsWith(".commit.json")).map((f) => join(used, f)));
+  const out: string[] = [];
+  for (const pk of opts.packages) {
+    const p = readJson<{ schema: string; stage_id: string; sighash: string; alpha: string; package: { signing_commitments: Record<string, unknown> } }>(pk);
+    if (p.schema !== PACKAGE_SCHEMA || p.stage_id !== ss.instruction.stage_id) throw new Error(`${pk} is not a package for stage ${ss.instruction.stage_id}`);
+    if (p.sighash !== check.sighash) throw new Error(`${pk} is for sighash ${p.sighash}, not this PCZT's ${check.sighash}`);
+    const myCommit = p.package.signing_commitments[me.identifier];
+    if (!myCommit) throw new Error(`${pk} has no commitment of the ${me.party}`);
+    const commitFile = mine.find((f) => canonical(readJson<{ commitments: unknown }>(f).commitments) === canonical(myCommit));
+    if (!commitFile) throw new Error(`${pk} uses a commitment of the ${me.party} that is not in ${opts.dir}`);
+    const id = basename(commitFile).slice(me.party.length + 1, -".commit.json".length);
+    const nonces = join(opts.dir, "nonces", `${id}.json`);
+    if (!existsSync(nonces)) throw new Error(`the nonces for commitment ${id} were already used: ask for a package with a fresh commitment`);
+    const tmpPkg = join(opts.dir, `.pkg-${id}.json`);
+    const tmpShare = join(opts.dir, `.share-${id}.json`);
+    writeJson(tmpPkg, p.package);
+    try {
+      signPayout(opts.pczt, expect, { key: opts.key, nonces, package: tmpPkg, randomizer: p.alpha, out: tmpShare });
+    } finally {
+      rmSync(tmpPkg, { force: true });
+    }
+    const share = join(opts.dir, `${me.party}-${stageSeq(ss)}-${check.alphas.indexOf(p.alpha)}.sigshare.json`);
+    writeJson(share, { schema: SIGSHARE_SCHEMA, order_id: o.terms.order_id, stage_id: ss.instruction.stage_id, sighash: check.sighash, alpha: p.alpha, party: me.party, share: readJson(tmpShare) });
+    rmSync(tmpShare);
+    renameUsed(commitFile);
+    out.push(share);
+  }
+  if (!ledger.includes(ss.instruction.stage_id)) writeJson(ledgerPath(opts.dir), [...ledger, ss.instruction.stage_id]);
+  say(`  signed: send ${out.map((f) => basename(f)).join(", ")}`);
+  return out;
+}
+
+function groupFor(opts: { key: string; dir: string }): string {
+  for (const g of [join(dirname(opts.key), "group.json"), join(opts.dir, "group.json")]) if (existsSync(g)) return g;
+  throw new Error("no group.json next to the key share or in the signer's directory");
+}
+
+/** Coordinator: aggregate the shares, put the signatures into the PCZT, broadcast, wait, record the stage. */
+export async function finishStage(dir: string, stagePath: string, pczt: string, shares: string[], maxUsdCents: number, allowMainnet: boolean): Promise<StageRecord> {
+  needMainnetFlag(allowMainnet);
+  const file = join(dir, "order.json");
+  const o = loadOrderFile(file);
+  const ss = readJson<SignedOrderStage>(stagePath);
+  const st = orderFileState(o, maxUsdCents);
+  const { check } = checkStage(o, ss, pczt, { maxUsdCents, coordinator: false });
+  const byAlpha = new Map<string, { party: string; file: string }[]>();
+  for (const f of shares) {
+    const s = readJson<{ schema: string; stage_id: string; sighash: string; alpha: string; party: string; share: unknown }>(f);
+    if (s.schema !== SIGSHARE_SCHEMA || s.stage_id !== ss.instruction.stage_id || s.sighash !== check.sighash) throw new Error(`${f} is not a share for this stage and PCZT`);
+    const tmp = join(dir, `.agg-${s.party}-${check.alphas.indexOf(s.alpha)}.json`);
+    writeJson(tmp, s.share);
+    byAlpha.set(s.alpha, [...(byAlpha.get(s.alpha) ?? []), { party: s.party, file: tmp }]);
+  }
+  const sigs = new Map<string, string>();
+  try {
+    for (const [alpha, list] of byAlpha) {
+      if (list.length !== 2 || list[0].party === list[1].party) throw new Error(`spend ${alpha.slice(0, 8)}… needs shares from two different parties`);
+      const pkg = join(dir, `package-${stageSeq(ss)}-${check.alphas.indexOf(alpha)}.json`);
+      const inner = join(dir, `.agg-package-${check.alphas.indexOf(alpha)}.json`);
+      writeJson(inner, readJson<{ package: unknown }>(pkg).package);
+      sigs.set(alpha, frost(["aggregate", "--group", join(dir, "group.json"), "--package", inner, "--randomizer", alpha, "--shares", ...list.map((x) => x.file)]).trim());
+      rmSync(inner);
+      say(`  aggregated spend ${alpha.slice(0, 8)}… from ${list.map((x) => x.party).join(" + ")} (verified against the rerandomized group key)`);
+    }
+  } finally {
+    for (const list of byAlpha.values()) for (const x of list) rmSync(x.file, { force: true });
+  }
+  const signed = pczt.replace(/(\.proven)?\.pczt$/, ".signed.pczt");
+  await zcashSign(pczt, signed, async (sighash, rands) => {
+    if (sighash !== check.sighash) throw new Error("zcash-sign derived another sighash");
+    return rands.map((r) => {
+      const s = sigs.get(r.alpha);
+      if (!s) throw new Error(`no signature for spend ${r.index}`);
+      return s;
+    });
+  });
+  const w = join(dir, "wallet");
+  const txid = devtool(["pczt", "-w", w, "send", "-s", LIGHTWALLETD, signed], { quiet: true }).trim().split("\n").pop()!;
+  say(`order ${o.terms.order_id}: stage ${ss.instruction.stage_id} tx ${txid} broadcast`);
+  let height: number | undefined;
+  await waitChain("the stage to be mined", () => { const b = balance(w); height = minedHeight(w, txid); return { ok: height !== undefined, tip: b.tip }; });
+  const rec: StageRecord = { after_event: st.event_seq, stage: ss, txid, height };
+  const next = applyOrderStage(st, ss);
+  const now = loadOrderFile(file);
+  now.stages.push(rec);
+  writeJson(file, now);
+  say(`  mined at ${height}; milestones ${JSON.stringify(next.shares)}, escrow ${fmt(next.escrow_zat)}${next.status === "closed" ? " (empty, order closed)" : ""}`);
+  say(`  send the updated order.json to the other parties`);
+  return rec;
+}
+
+// ---------- anyone: inspect ----------
+
+export function showOrder(orderPath: string, maxUsdCents: number, groupFile?: string) {
+  const o = loadOrderFile(orderPath);
+  const t = o.terms;
+  const st = orderFileState(o, maxUsdCents);
+  say(`order ${t.order_id} (${NETWORK}): $${(t.amount_usd_cents / 100).toFixed(2)}, status ${st.status}, milestones ${JSON.stringify(st.shares)}${st.disputed ? ", DISPUTE OPEN" : ""}${st.refund_due ? ", REFUND DUE" : ""}`);
+  say(`  terms sha256 ${st.terms_sha256}`);
+  say(`  split ${t.split.preview / 100}% preview / ${t.split.acceptance / 100}% acceptance; cap checked: $${(maxUsdCents / 100).toFixed(2)}`);
+  say(`  seller ${t.seller_address}`);
+  say(`  client refund ${t.buyer_refund_address}`);
+  say(`  reserve ${t.reserve_address}`);
+  say(`  escrow ${t.escrow_address}`);
+  say(`  group key ${t.group_ak}`);
+  say(`  event keys: operator ${t.operator_pubkey}, arbiter ${t.arbiter_pubkey}, policy ${t.policy_pubkey ?? "-"}; quote key ${t.quote_pubkey}`);
+  if (groupFile) {
+    const ak = frost(["ak", "--group", groupFile]).trim();
+    if (ak !== t.group_ak) throw new Error(`group.json has group key ${ak}, the terms name ${t.group_ak}: do not fund`);
+    say(`  ${frost(["escrow-check", "--group", groupFile, "--ufvk", t.escrow_ufvk, "--address", t.escrow_address]).trim()}`);
+  }
+  for (const e of o.events) say(`  event ${e.envelope.seq} ${e.envelope.event.type}${"decision" in e.envelope.event ? ` ${e.envelope.event.decision}` : ""} by the ${e.envelope.issuer} at ${e.envelope.at}`);
+  for (const r of o.stages) say(`  stage ${r.stage.instruction.stage_id}: tx ${r.txid} @${r.height ?? "?"}`);
+}
+
+// ---------- CLI ----------
+
+function parseFlags(argv: string[], bool: string[] = []): Record<string, string[]> {
+  const f: Record<string, string[]> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith("--")) throw new Error(`unexpected argument ${a}`);
+    const k = a.slice(2);
+    if (bool.includes(k)) { f[k] = ["1"]; continue; }
+    const vals: string[] = [];
+    while (i + 1 < argv.length && !argv[i + 1].startsWith("--")) vals.push(argv[++i]);
+    if (!vals.length) throw new Error(`--${k} needs a value`);
+    (f[k] ??= []).push(...vals);
+  }
+  return f;
+}
+
+export const ORDER_USAGE = `order commands (each party runs only its own; ZESCROW_NETWORK=test|main selects the network):
+  anyone    order event-key --out <pem>                                    new Ed25519 event key; prints the public key
+  anyone    order show --order <order.json> [--group <group.json>]         replay and verify the order; with --group, check the escrow
+  policy    order create --dir <d> --config <cfg.json> --group <group.json> --policy-key <pem> --quote-key <pem> [--allow-mainnet]
+  policy    order funding --dir <d> --quote-key <pem> --price-usd <n>     fix the deposit at a quote; prints the payment request
+  policy    order wait-funding --dir <d> --policy-key <pem> [--allow-mainnet]
+  op / arb  order event --order <order.json> --key <pem> --as operator|arbiter --type preview_delivered|accepted|dispute_opened|dispute_resolved
+              [--evidence <file> | --evidence-text <text>] [--note <text>] [--by buyer|seller] [--reason <text>...] [--decision release_seller|refund_buyer] [--out-dir <d>]
+  policy    order add --dir <d> --events <event.json>...
+  policy    order stage --dir <d> --key <pem> --stage preview_payout|acceptance_payout|refund --quote-key <pem> --price-usd <n>
+  policy    order build --dir <d> --stage <stage.json> [--allow-mainnet]
+  signer    order commit --key <party.key.json> --dir <d> [--count <n>]
+  policy    order package --dir <d> --stage <stage.json> --pczt <p> --commits <a.commit.json> <b.commit.json>
+  signer    order sign --order <order.json> --stage <stage.json> --pczt <p> --key <party.key.json> --packages <package.json>... --dir <d> [--coordinator]
+  policy    order finish --dir <d> --stage <stage.json> --pczt <p> --shares <a.sigshare.json> <b.sigshare.json> [--allow-mainnet]
+  every command that reads an order takes --max-order-usd <n> (default 200)`;
+
+export async function orderCli(argv: string[]) {
+  const [sub, ...rest] = argv;
+  const f = parseFlags(rest, ["allow-mainnet", "coordinator"]);
+  const one = (k: string, dflt?: string) => {
+    const v = f[k]?.[0] ?? dflt;
+    if (v === undefined) throw new Error(`--${k} is required`);
+    return v;
+  };
+  const max = Math.round(Number(one("max-order-usd", "200")) * 100);
+  if (!Number.isSafeInteger(max) || max <= 0) throw new Error("--max-order-usd must be a positive number");
+  const allow = !!f["allow-mainnet"];
+  switch (sub) {
+    case "event-key":
+      return void console.log(newEventKey(one("out")));
+    case "show":
+      return showOrder(one("order"), max, f.group?.[0]);
+    case "create":
+      return void createOrderFile(one("dir"), readJson<OrderConfig>(one("config")),
+        { group: one("group"), policyKey: one("policy-key"), quoteKey: one("quote-key"), maxUsdCents: max, allowMainnet: allow });
+    case "funding":
+      return void requestFunding(one("dir"), handSetQuote(one("quote-key"), Number(one("price-usd"))), max);
+    case "wait-funding":
+      return void (await waitFunding(one("dir"), one("policy-key"), max, allow));
+    case "event": {
+      const as = one("as") as Issuer;
+      return void signEventFile(one("order"), one("key"), as, {
+        type: one("type") as OrderEvent["type"], evidence: f.evidence?.[0], evidenceText: f["evidence-text"]?.join(" "), note: f.note?.join(" "),
+        by: f.by?.[0] as "buyer" | "seller" | undefined, reason: f.reason, decision: f.decision?.[0] as EventArgs["decision"],
+      }, one("out-dir", dirname(one("order"))), max);
+    }
+    case "add":
+      return addEvents(one("dir"), f.events ?? [], max);
+    case "stage": {
+      const dir = one("dir");
+      return void signStageFile(one("order", join(dir, "order.json")), one("key"), (f.as?.[0] ?? "policy") as Issuer, one("stage") as OrderStageKind,
+        handSetQuote(one("quote-key"), Number(one("price-usd"))), dir, max);
+    }
+    case "build":
+      return void (await buildStage(one("dir"), one("stage"), max, allow));
+    case "commit":
+      return void commitPool(one("key"), one("dir"), Number(one("count", "1")));
+    case "package":
+      return void makePackages(one("dir"), one("stage"), one("pczt"), f.commits ?? [], max);
+    case "sign":
+      return void signStage({ order: one("order"), stage: one("stage"), pczt: one("pczt"), key: one("key"), packages: f.packages ?? [], dir: one("dir"), maxUsdCents: max, coordinator: !!f.coordinator });
+    case "finish":
+      return void (await finishStage(one("dir"), one("stage"), one("pczt"), f.shares ?? [], max, allow));
+    default:
+      console.log(ORDER_USAGE);
+  }
+}
+
+export type { OrderState };

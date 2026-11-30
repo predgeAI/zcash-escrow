@@ -248,7 +248,15 @@ export function makeEscrowGroup(id: string, parties: [Party, Party, Party]): { a
   }
   writeFileSync(join(jobDir(id), "group.json"), readFileSync(join(tmp, "group.json")));
   rmSync(tmp, { recursive: true });
-  const ak = frost(["ak", "--group", join(jobDir(id), "group.json")]).trim();
+  return escrowFromGroup(join(jobDir(id), "group.json"), join(jobDir(id), "wallet"), `escrow-${id}`);
+}
+
+/**
+ * The escrow address and UFVK for a FROST group (group.json from keygen or DKG), checked with
+ * `zescrow-frost escrow-check`, and a view-only wallet for it in `wallet`.
+ */
+export function escrowFromGroup(groupFile: string, wallet: string, name: string): { ak: string; address: string; ufvk: string } {
+  const ak = frost(["ak", "--group", groupFile]).trim();
   // ZF zcash-sign derives the escrow's full viewing key and address from the group key.
   // It encodes for testnet; on regtest the app re-encodes the same keys with the regtest HRPs.
   const gen = spawnSync(BIN.zcashSign, ["generate", "--ak", ak, "-n", NET], { encoding: "utf8" });
@@ -257,10 +265,10 @@ export function makeEscrowGroup(id: string, parties: [Party, Party, Party]): { a
   const ufvk = /Viewing Key: "(\S+)"/.exec(gen.stdout)![1];
   const enc = (v: string) => (TESTNET ? v : frost(["reencode", "--value", v, "--network", "regtest"]).trim());
   const g = { ak, address: enc(ua), ufvk: enc(ufvk) };
-  const w = join(jobDir(id), "wallet");
+  frost(["escrow-check", "--group-ak", ak, "--ufvk", g.ufvk, "--address", g.address]);
   // Birthday defaults to the current tip, so the view-only wallet never scans old blocks.
-  devtool(["wallet", "-w", w, "init-fvk", "--name", `escrow-${id}`, "--fvk", g.ufvk, "-s", LIGHTWALLETD], { quiet: true });
-  if (!TESTNET) pinHeights(w);
+  devtool(["wallet", "-w", wallet, "init-fvk", "--name", name, "--fvk", g.ufvk, "-s", LIGHTWALLETD], { quiet: true });
+  if (!TESTNET) pinHeights(wallet);
   return g;
 }
 
