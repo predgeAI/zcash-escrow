@@ -470,6 +470,10 @@ export function checkStageAmounts(o: OrderFile, ss: SignedOrderStage, opts: Sign
     const fair = zatForFiat(ins.fiat_usd_cents, opts.referenceMicros);
     const bound = Math.floor((fair * (10_000 + o.terms.price_tolerance_bps)) / 10_000);
     if (ins.payments[0].zat > bound) throw new Error(`stage pays ${ins.payments[0].zat} zat to the ${ins.payments[0].party}, above $${(ins.fiat_usd_cents / 100).toFixed(2)} at this signer's price (${bound} zat with tolerance)`);
+    // The reserve gets at most the network-fee budget plus the price tolerance on the amount due.
+    const reserve = ins.payments.filter((p) => p.party === "reserve").reduce((a, p) => a + p.zat, 0);
+    const reserveCap = o.terms.network_fee_budget_zat + Math.floor((fair * o.terms.price_tolerance_bps) / 10_000);
+    if (reserve > reserveCap) throw new Error(`stage pays ${reserve} zat to the reserve, above this signer's cap of ${reserveCap} zat (fee budget + ${o.terms.price_tolerance_bps} bps of the amount due at its price)`);
   }
 }
 
@@ -778,8 +782,13 @@ export function checkTermsAgainstGroup(t: OrderTerms, groupFile: string) {
 }
 
 /** The order state a signer acts on: its own group.json checked against the terms first. */
+/** Highest price tolerance a signer accepts in the terms. */
+export const MAX_PRICE_TOLERANCE_BPS = 200;
+
 export function signerOrderState(o: OrderFile, maxUsdCents: number, groupFile: string): OrderState {
   checkTermsAgainstGroup(o.terms, groupFile);
+  if (o.terms.price_tolerance_bps > MAX_PRICE_TOLERANCE_BPS)
+    throw new Error(`the terms allow a price tolerance of ${o.terms.price_tolerance_bps} bps; a signer accepts at most ${MAX_PRICE_TOLERANCE_BPS}`);
   return orderFileState(o, maxUsdCents);
 }
 
@@ -833,6 +842,7 @@ export function showOrder(orderPath: string, maxUsdCents: number, groupFile?: st
   say(`order ${t.order_id} (${NETWORK}): $${(t.amount_usd_cents / 100).toFixed(2)}, status ${st.status}, milestones ${JSON.stringify(st.shares)}${st.disputed ? ", DISPUTE OPEN" : ""}${st.refund_due ? ", REFUND DUE" : ""}`);
   say(`  terms sha256 ${st.terms_sha256}`);
   say(`  split ${t.split.preview / 100}% preview / ${t.split.acceptance / 100}% acceptance; cap checked: $${(maxUsdCents / 100).toFixed(2)}`);
+  say(`  price tolerance ${t.price_tolerance_bps} bps (signers accept at most ${MAX_PRICE_TOLERANCE_BPS}); quote max age ${t.quote_max_age_s} s; network fee budget ${t.network_fee_budget_zat} zat`);
   say(`  seller ${t.seller_address}`);
   say(`  client refund ${t.buyer_refund_address}`);
   say(`  reserve ${t.reserve_address}`);

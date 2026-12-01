@@ -41,6 +41,9 @@ test("H2: a signer's own reference price bounds the payment; --max-stage-zat cap
   // The signer sees ZEC at $80: the same payment is twice the dollar value.
   assert.throws(() => checkStageAmounts(file, ss, { referenceMicros: 80_000_000 }), /above \$50\.00 at this signer's price/);
   assert.throws(() => checkStageAmounts(file, ss, { maxStageZat: 1_000 }), /above this signer's cap/);
+  // A stage whose reserve output is larger than the fee budget plus the tolerance is refused.
+  const fat = { ...ss, instruction: { ...ss.instruction, payments: [...ss.instruction.payments, { to: "u-reserve", party: "reserve" as const, zat: 2_000_000, purpose: "surplus" as const }] } };
+  assert.throws(() => checkStageAmounts(file, fat, { referenceMicros: 40_000_000 }), /to the reserve, above this signer's cap/);
 });
 
 test("H2: median quotes from named exchanges", () => {

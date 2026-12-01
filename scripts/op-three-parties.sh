@@ -29,6 +29,12 @@ mkdir -p "$OP" "$PO" "$AR"
 z() { (cd "$ROOT/app" && npx tsx src/cli.ts "$@"); }
 send() { local to=$1; shift; cp "$@" "$to/"; echo "  [chat] -> $(basename "$to"): $(for f in "$@"; do basename "$f"; done | tr '\n' ' ')"; }
 step() { echo; echo "== $*"; }
+# Each signer looks up its own ZEC/USD price; here they differ from Predge's quote by a few tenths of a percent.
+ref() { awk -v p="$PRICE" -v f="$1" 'BEGIN { printf "%.2f", p * f }'; }
+OPPRICE=$(ref 1.003); ARPRICE=$(ref 0.997)
+refof() { case $1 in operator) echo "$OPPRICE";; arbiter) echo "$ARPRICE";; *) echo "$PRICE";; esac; }
+# Each signer's own view-only wallet of the escrow (chain tip from lightwalletd, on-chain checks).
+viewof() { case $1 in operator) echo "$OP/view";; arbiter) echo "$AR/view";; *) echo "$OD/wallet";; esac; }
 addr() { "$DT" wallet -w "$1" list-addresses --receiver orchard | grep -o 'Receiver(orchard): [^ ]*' | head -1 | awk '{print $2}'; }
 
 # One payout. $1 stage kind, $2 the second signer (operator or arbiter) and its directory.
@@ -42,15 +48,19 @@ payout() {
   local pczt=$OD/stage-$n.proven.pczt
   send "$wd" "$OD/order.json" "$sf" "$pczt"
   local wsf=$wd/$(basename "$sf") wpczt=$wd/$(basename "$pczt")
-  z order commit --key "$wd/$who.key.json" --dir "$wd" --order "$wd/order.json" --stage "$wsf" --pczt "$wpczt" --reference-price-usd "$PRICE"
+  local wref; wref=$(refof "$who")
+  local wargs=(--key "$wd/$who.key.json" --dir "$wd" --order "$wd/order.json" --stage "$wsf" --pczt "$wpczt" --event-key "$wd/$who-ed25519.pem" --wallet "$(viewof "$who")" --reference-price-usd "$wref")
+  z order show --order "$wd/order.json" --group "$wd/group.json" --wallet "$(viewof "$who")" >/dev/null
+  z order commit "${wargs[@]}"
   send "$PO" "$wd"/$who-s$n-*.commit.json
-  z order commit --key "$PO/policy.key.json" --dir "$PO" --order "$OD/order.json" --stage "$sf" --pczt "$pczt" --reference-price-usd "$PRICE"
+  local pargs=(--key "$PO/policy.key.json" --dir "$PO" --order "$OD/order.json" --stage "$sf" --pczt "$pczt" --event-key "$PO/policy-ed25519.pem" --wallet "$OD/wallet" --reference-price-usd "$PRICE")
+  z order commit "${pargs[@]}"
   z order package --dir "$OD" --stage "$sf" --pczt "$pczt" --commits "$PO"/$who-s$n-*.commit.json "$PO"/policy-s$n-*.commit.json
-  z order sign --order "$OD/order.json" --stage "$sf" --pczt "$pczt" --key "$PO/policy.key.json" --packages "$OD/package-$n-0.json" --dir "$PO" --coordinator --reference-price-usd "$PRICE"
+  z order sign "${pargs[@]}" --packages "$OD/package-$n-0.json" --coordinator
   send "$wd" "$OD/package-$n-0.json"
-  z order sign --order "$wd/order.json" --stage "$wsf" --pczt "$wpczt" --key "$wd/$who.key.json" --packages "$wd/package-$n-0.json" --dir "$wd" --reference-price-usd "$PRICE" --max-stage-zat 6000000
+  z order sign "${wargs[@]}" --packages "$wd/package-$n-0.json" --max-stage-zat 6000000
   echo "  try: $who signs the same stage a second time"
-  if z order sign --order "$wd/order.json" --stage "$wsf" --pczt "$wpczt" --key "$wd/$who.key.json" --packages "$wd/package-$n-0.json" --dir "$wd" --reference-price-usd "$PRICE" 2>&1 | tail -1; then :; fi
+  if z order sign "${wargs[@]}" --packages "$wd/package-$n-0.json" 2>&1 | tail -1; then :; fi
   send "$PO" "$wd/$who-$n-0.sigshare.json"
   z order finish --dir "$OD" --stage "$sf" --pczt "$pczt" --shares "$PO/policy-$n-0.sigshare.json" "$PO/$who-$n-0.sigshare.json"
   send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
@@ -112,6 +122,8 @@ jq -n --arg id "$ORDER" --arg s "$SELLER" --arg c "$CLIENT" --arg r "$RESERVE" -
 z order create --dir "$OD" --config "$PO/order-config.json" --group "$PO/group.json" --policy-key "$PO/policy-ed25519.pem" --quote-key "$PO/quote-ed25519.pem"
 send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
 z order show --order "$OP/order.json" --group "$OP/group.json"
+UFVK=$(jq -r .terms.escrow_ufvk "$OD/order.json")
+for v in "$OP/view" "$AR/view"; do "$DT" wallet -w "$v" init-fvk --name "escrow-$ORDER" --fvk "$UFVK" -s zecrocks >/dev/null; done
 z order verify-escrow --order "$OP/order.json" --group "$OP/group.json" --key "$OP/operator-ed25519.pem" --as operator
 send "$PO" "$OP"/event-*-escrow_verified-operator.json
 z order add --dir "$OD" --events "$PO"/event-*-escrow_verified-operator.json
@@ -119,6 +131,8 @@ send "$AR" "$OD/order.json"
 z order verify-escrow --order "$AR/order.json" --group "$AR/group.json" --key "$AR/arbiter-ed25519.pem" --as arbiter
 send "$PO" "$AR"/event-*-escrow_verified-arbiter.json
 z order add --dir "$OD" --events "$PO"/event-*-escrow_verified-arbiter.json
+z order verify-escrow --order "$OD/order.json" --group "$PO/group.json" --key "$PO/policy-ed25519.pem" --as policy --out-dir "$PO"
+z order add --dir "$OD" --events "$PO"/event-*-escrow_verified-policy.json
 send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
 
 step "policy: payment request; the client pays (testnet buyer wallet)"
@@ -142,7 +156,7 @@ z order wait-funding --dir "$OD" --policy-key "$PO/policy-ed25519.pem"
 send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
 
 step "operator: preview delivered (signed on the operator's machine)"
-z order event --order "$OP/order.json" --key "$OP/operator-ed25519.pem" --as operator --type preview_delivered \
+z order event --order "$OP/order.json" --group "$OP/group.json" --key "$OP/operator-ed25519.pem" --as operator --type preview_delivered \
   --evidence-text "preview link for $ORDER sent to the client (testnet run)" --note "seller sent the client a working preview link"
 send "$PO" "$OP"/event-*-preview_delivered.json
 z order add --dir "$OD" --events "$PO"/event-*-preview_delivered.json
@@ -151,19 +165,19 @@ fi
 
 if [ "$KIND" = A ]; then
   step "operator: client accepted (signed on the operator's machine)"
-  z order event --order "$OP/order.json" --key "$OP/operator-ed25519.pem" --as operator --type accepted \
+  z order event --order "$OP/order.json" --group "$OP/group.json" --key "$OP/operator-ed25519.pem" --as operator --type accepted \
     --evidence-text "client confirms in writing that the final work for $ORDER matches the spec (testnet run)" --note "client confirmed in writing"
   send "$PO" "$OP"/event-*-accepted.json
   z order add --dir "$OD" --events "$PO"/event-*-accepted.json
   payout acceptance_payout operator "$OP"
 else
   step "the operator (the seller) does not act; the arbiter records the client's dispute and decides it"
-  z order event --order "$AR/order.json" --key "$AR/arbiter-ed25519.pem" --as arbiter --type dispute_opened --by buyer \
+  z order event --order "$AR/order.json" --group "$AR/group.json" --key "$AR/arbiter-ed25519.pem" --as arbiter --type dispute_opened --by buyer \
     --reason "client: final work does not match the spec (testnet run)"
   send "$PO" "$AR"/event-*-dispute_opened.json
   z order add --dir "$OD" --events "$PO"/event-*-dispute_opened.json
   send "$AR" "$OD/order.json"
-  z order event --order "$AR/order.json" --key "$AR/arbiter-ed25519.pem" --as arbiter --type dispute_resolved --decision refund_buyer \
+  z order event --order "$AR/order.json" --group "$AR/group.json" --key "$AR/arbiter-ed25519.pem" --as arbiter --type dispute_resolved --decision refund_buyer \
     --reason "client's written complaint: final work does not match the spec" --reason "no acceptance on record"
   send "$PO" "$AR"/event-*-dispute_resolved.json
   z order add --dir "$OD" --events "$PO"/event-*-dispute_resolved.json
