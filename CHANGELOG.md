@@ -4,6 +4,16 @@
 
 ### Added
 
+- First mainnet run of the three-party order flow (internal rehearsal, 1 Dec 2026, our own funds):
+  RHA (preview + acceptance) and RHB (preview, dispute, arbiter + policy refund);
+  `scripts/op-mainnet-rehearsal.sh`.
+
+### Fixed
+
+- `verify-mainnet-tools.sh --pczt` checks the transaction version (V6 = NU7): `pczt inspect`
+  prints no consensus branch line.
+- The wait loop said "testnet tip" on mainnet.
+
 - `scripts/build-mainnet-tools.sh`: reproducible build of the mainnet `zcash-devtool` and
   `zcash-sign` (pinned upstream commits by full hash, patches in `patches/`, `--locked`, separate
   target dirs, niced, at most half the cores, sha256 in `BUILD-INFO.txt`). Adds the payment-uri

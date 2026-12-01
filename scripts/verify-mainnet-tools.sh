@@ -7,7 +7,7 @@
 #   3. both lockfiles take every librustzcash crate from that patched checkout, none from git;
 #   4. the binaries run: zcash-devtool has `pczt create --payment-uri`, zcash-sign has `sign`;
 #   5. with --pczt FILE (a PCZT that this zcash-devtool built on mainnet, e.g. stage-1.proven.pczt):
-#      its consensus branch is NU7 (0x77190ad9). A build without the mainnet height gives NU6.3.
+#      it is a V6 (NU7) transaction. A build without the mainnet height gives V5 (NU6.3).
 #
 #   scripts/verify-mainnet-tools.sh [--pczt FILE]
 set -euo pipefail
@@ -83,13 +83,13 @@ done
 if "$DT" pczt create --help 2>&1 | grep -q -- '--payment-uri'; then ok "zcash-devtool pczt create --payment-uri"; else bad "zcash-devtool has no --payment-uri"; fi
 if "$ZS" sign --help 2>&1 | grep -qi 'pczt\|input'; then ok "zcash-sign sign runs"; else bad "zcash-sign sign --help failed"; fi
 
-# 5. A PCZT built on mainnet with this zcash-devtool.
+# 5. A PCZT built on mainnet with this zcash-devtool. `pczt inspect` does not print the branch id,
+#    but it prints the transaction version: V6 (Ironwood) exists only from NU7 on; a build without
+#    the mainnet NU7 height makes V5 (NU6.3) transactions.
 if [ -n "$PCZT" ]; then
-  branch=$("$DT" pczt inspect < "$PCZT" 2>&1 | grep -i 'consensus branch' | head -1 || true)
-  case "$branch" in
-    *Nu7*|*77190ad9*) ok "PCZT $(basename "$PCZT"): $branch";;
-    *) bad "PCZT $(basename "$PCZT"): '${branch:-no consensus branch line}', expected NU7";;
-  esac
+  version=$("$DT" pczt inspect "$PCZT" 2>&1 | sed -n 's/^Version: //p' | head -1 || true)
+  if [ "$version" = V6 ]; then ok "PCZT $(basename "$PCZT"): transaction version V6 (NU7)"
+  else bad "PCZT $(basename "$PCZT"): transaction version '${version:-none}', expected V6 (NU7)"; fi
 fi
 
 if [ "$fails" -gt 0 ]; then echo "== $fails check(s) failed"; exit 1; fi
