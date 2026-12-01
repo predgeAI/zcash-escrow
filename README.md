@@ -283,6 +283,10 @@ steps in its own directory; everything exchanged is a public file.
   0700 `nonces/` directory and deleted when used. Keep every signer directory out of iCloud
   Drive, Dropbox and Time Machine (`tmutil addexclusion <dir>`): a synced or backed-up nonce file
   could be used twice.
+- **Each signer's own chain view:** `order commit`, `order sign` and `order ack-funding` read the
+  chain tip and the escrow from the signer's own view-only wallet (`--wallet`; mandatory on
+  mainnet, where `--chain-tip` is refused). Each signer should sync that wallet through a
+  lightwalletd it chooses (`LIGHTWALLETD=host:port`), not one run by Predge.
 - **Refund without the operator:** when the operator is the seller and does not act, the arbiter
   records the client's dispute, decides it, and arbiter + policy co-signer sign the refund.
 - **Mainnet:** the `order` commands run on mainnet with `ZESCROW_NETWORK=main` and

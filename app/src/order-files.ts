@@ -412,6 +412,10 @@ export const MAX_EXPIRY_AHEAD = 100;
 /** The signer's own chain tip: from its view-only wallet (synced via lightwalletd) or typed with --chain-tip. */
 export interface SignerChain { wallet?: string; chainTip?: number }
 export function signerTip(c: SignerChain): number {
+  // On mainnet the tip and the on-chain checks come only from the signer's own view-only wallet,
+  // synced through a lightwalletd the signer chooses (LIGHTWALLETD=...), not one run by Predge.
+  if (MAINNET && c.chainTip !== undefined) throw new Error("--chain-tip is for testnet only: on mainnet give --wallet <your view-only wallet of the escrow>");
+  if (MAINNET && !c.wallet) throw new Error("on mainnet give --wallet <your view-only wallet of the escrow> (synced through a lightwalletd not run by Predge)");
   if (c.wallet) return balance(c.wallet).tip;
   if (c.chainTip !== undefined && Number.isSafeInteger(c.chainTip) && c.chainTip > 0) return c.chainTip;
   throw new Error("give --wallet <your view-only wallet of the escrow> (preferred) or --chain-tip <current height you looked up yourself>");
@@ -988,8 +992,9 @@ export const ORDER_USAGE = `order commands (each party runs only its own; ZESCRO
   policy    order package --dir <d> --stage <stage.json> --pczt <p> --commits <a.commit.json> <b.commit.json>
   signer    order sign --order <order.json> --stage <stage.json> --pczt <p> --key <party.key.json> --packages <package.json>... --dir <d> [--coordinator] [--allow-mainnet]
   policy    order finish --dir <d> --stage <stage.json> --pczt <p> --shares <a.sigshare.json> <b.sigshare.json> [--allow-mainnet]
-  commit and sign need --event-key <pem> and --wallet <view-only wallet> (or --chain-tip <height>); they take --reference-price-usd <your own ZEC/USD price> (mandatory on mainnet) and --max-stage-zat <n>
-  every command that reads an order takes --max-order-usd <n> (default 200)`;
+  commit and sign need --event-key <pem> and --wallet <view-only wallet> (--chain-tip <height> on testnet only); they take --reference-price-usd <your own ZEC/USD price> (mandatory on mainnet) and --max-stage-zat <n>
+  every command that reads an order takes --max-order-usd <n> (default 200)
+  LIGHTWALLETD=<host:port> picks the lightwalletd a view-only wallet syncs through (default zecrocks); signers should not use one run by Predge`;
 
 export async function orderCli(argv: string[]) {
   const [sub, ...rest] = argv;
