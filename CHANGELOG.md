@@ -4,6 +4,12 @@
 
 ### Added
 
+- Third review of PR #5: reserve cap from the tranche fixed at funding (PriceLock surplus no
+  longer blocks payouts after ZEC rises), `order ack-funding` (each signer checks the funding
+  quote against its own price and records it), mainnet signers must use their own view-only
+  wallet (`--chain-tip` testnet only), an abandoned stage must show as unmined in the signer's
+  wallet, `abandon-stage` checks the PCZT against the full instruction, ledger lock records pid
+  and host and breaks only a dead same-host lock. Testnet path D rehearses abandonment at +10%.
 - Second review of PR #5: the terms' event keys are bound to the keys that signed the DKG
   round-1 files (group.json `event_keys`), and every signer checks its own group.json and its own
   `escrow_verified` before acting; no re-sign after expiry (`stage_abandoned` redoes a payout

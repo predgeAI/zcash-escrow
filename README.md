@@ -287,6 +287,12 @@ steps in its own directory; everything exchanged is a public file.
   chain tip and the escrow from the signer's own view-only wallet (`--wallet`; mandatory on
   mainnet, where `--chain-tip` is refused). Each signer should sync that wallet through a
   lightwalletd it chooses (`LIGHTWALLETD=host:port`), not one run by Predge.
+- **Funding acknowledgement:** each signer runs `order ack-funding` promptly, within about an hour
+  of the `funded` event, with its own price at that time. A signer acknowledging later must pass
+  the historical price as of the funding quote's `issued_at`, not today's price.
+- **Key directory:** each signer's key share, event key, nonces and ledger must sit on a local
+  disk, never a network share (the nonce rename and the ledger lock rely on local filesystem
+  semantics).
 - **Refund without the operator:** when the operator is the seller and does not act, the arbiter
   records the client's dispute, decides it, and arbiter + policy co-signer sign the refund.
 - **Mainnet:** the `order` commands run on mainnet with `ZESCROW_NETWORK=main` and
@@ -294,29 +300,33 @@ steps in its own directory; everything exchanged is a public file.
 
 `scripts/op-three-parties.sh A|B` runs it on testnet with the three parties in three directories.
 
-**Public testnet, 1.12.2026, after the second security review** ($200 at a test price of
-$4,000/ZEC; logs `testnet-run-OP5A.log`, `testnet-run-OP5B.log`, `testnet-run-OP5C.log`; each ran
-start to finish without a resume). Every order ran the DKG with signed round-1 files; the
-operator, the arbiter and the policy co-signer each checked the terms against their own
-group.json (group key, transcript, all three event keys) and signed `escrow_verified`; each
-signer used its own view-only wallet (chain tip, on-chain check before signing) and its own
-reference price (operator +0.3%, arbiter -0.3% from the quote).
+**Public testnet, 1.12.2026, after the third security review** ($200 funded at a test price of
+$4,000/ZEC; logs `testnet-run-OP6A.log` … `testnet-run-OP6D.log`). Every order ran the DKG with
+signed round-1 files, event keys bound to the DKG, `escrow_verified` from all three roles,
+`ack-funding` by every signer (its own price against the funding quote, its own wallet against
+the deposit), each signer's own view-only wallet and reference price (operator +0.3%, arbiter
+-0.3%). A, B and C ran start to finish; D (abandon rehearsal at +10%) needed one code fix
+mid-run (abandon-stage checked the PCZT against the main payee only) and continued on the same
+escrow.
 
 | Order | Step | Signers | Tx (height) | Outputs |
 |---|---|---|---|---|
-| OP5A-083409 | fund | client | `07bbe7f083058044cab2816b16bc899457adba17e829f1d6832994da2d778763` (4682901) | escrow 5,030,000 |
-| OP5A-083409 | preview 25% | operator + policy | `243d1a42054d8f4a94f627c22a6910cbd6d40f505b42fd5745463047603f5b76` (4682913) | seller 1,250,000, change 3,770,000, fee 10,000 |
-| OP5A-083409 | acceptance 75% | operator + policy | `a09531631970dd8f9ece3e2a2f28476c7491003cfc53ca784d6c2e778b06c6e1` (4682917) | seller 3,750,000, reserve 5,000, fee 15,000; escrow empty |
-| OP5B-083644 | fund | client | `691150bc0f42c663b4b5711f4974c00d7b28eb60465b27b543f6fcfd6f63b833` (4682905) | escrow 5,030,000 |
-| OP5B-083644 | preview 25% | operator + policy | `931f090a9a2d4a969ce966e033f60825f4893857ce339450e506cfbe78c30f30` (4682915) | seller 1,250,000, change 3,770,000, fee 10,000 |
-| OP5B-083644 | arbiter records the dispute and decides `refund_buyer`; then an acceptance payout to the seller is tried | arbiter (events) | (no tx) | refused: "the arbiter decided a refund: only the refund stage may run" |
-| OP5B-083644 | refund of the unpaid 75% | **arbiter + policy** (no operator) | `bff7ff8ee0e2f16194d201705d31a1dabb50b628e0ebae4223057096871e1a98` (4682920) | client 3,750,000, reserve 5,000, fee 15,000; escrow empty |
-| OP5C-083609 | client pays 5,040,000 (10,000 too much) | client | `9feffd02aca04dbc18bebaf3bfbf03b791e18af154cfe2f50a588541ac085ca7` | not recorded as funding: "deposit not recorded as funding (over)" |
-| OP5C-083609 | `deposit_rejected`, then `return_deposit` (no quote) | **arbiter + policy** | `2078f3a0ebc913aa97301cb203373554be7f55f202e7610ae0c818c692c48bee` (4682916) | client 5,030,000, fee 10,000; escrow empty |
+| OP6A-084714 | fund | client | `4dfbcdd2f8406b007a58165b954f41a15d952b8f18922ecfb1e702f1d9b2fbad` (4682940) | escrow 5,030,000 |
+| OP6A-084714 | preview 25% | operator + policy | `6fdf130b5785fa1676b916a8f800d7e4c41e3808be9fb8f0c9e55ec546410e6b` (4682952) | seller 1,250,000, change 3,770,000 |
+| OP6A-084714 | acceptance 75% | operator + policy | `3760741373c59437fd471b1c1fa79da554d8f437bdf2d9983cb8efebd801ae0c` (4682957) | seller 3,750,000, reserve 5,000; escrow empty |
+| OP6B-084824 | fund | client | `72f69fe6237030a23d56a97c5c8f8cfd009e0561cf3ac2909819167f973cdba3` (4682942) | escrow 5,030,000 |
+| OP6B-084824 | preview 25% | operator + policy | `44266cf2670f2ebaf07eaa404d8bc7b9385f9897426ef4e1c047674c185fe36b` (4682952) | seller 1,250,000, change 3,770,000 |
+| OP6B-084824 | arbiter dispute + `refund_buyer`; acceptance payout tried | arbiter (events) | (no tx) | refused: "the arbiter decided a refund: only the refund stage may run" |
+| OP6B-084824 | refund of the unpaid 75% | **arbiter + policy** | `b60577c9261dd6ad6b646f394d4136b9bcf62081aa71e41c720a4b084ba5849a` (4682957) | client 3,750,000, reserve 5,000; escrow empty |
+| OP6C-084934 | client pays 5,040,000 (10,000 too much) | client | `2788606ea9da2dd876066ad569e5bac812fde4d859e3218f63198627b6ce1f27` | not recorded as funding (over) |
+| OP6C-084934 | `return_deposit` (no quote) | **arbiter + policy** | `c5448dfa5ba9218a353c377c80821040bab524bb1bafee0ceb3e77ea44e73edd` (4682956) | client 5,030,000; escrow empty |
+| OP6D-084604 | fund at $4,000 | client | `d45b69154022c3d1a41c64a2aa50a2f249c83bda63255a4877308fda370b1957` (4682936) | escrow 5,030,000 |
+| OP6D-084604 | stage 1 preview at $4,400, built, never signed | (none) | (no tx; sighash `81f93463…`, expired at 4682986) | `stage_abandoned` recorded at tip 4683086 after the wallet showed it unmined |
+| OP6D-084604 | stage 2 preview at $4,400 (redone) | operator + policy | `9a78103a037106c6daaa5168cbe73e020e08aa1f58fa1cddb0634ad74746760c` (4683090) | seller 1,136,363 ($50), reserve 113,637 (PriceLock surplus), change 3,765,000 |
+| OP6D-084604 | stage 3 acceptance at $4,400 | operator + policy | `910f6b50efd31efadbcb3d46b7f44338a090320dfe351100adef5cc25e6317cc` (4683097) | seller 3,409,090 ($150), reserve 340,910; escrow empty |
 
-In every payout a second signing run on the same commitment was refused ("nonces … already used").
-Earlier runs: OP4A/B/C (after the first security review) in `testnet-run-OP4*.log`, and the first
-three-party runs OP3A/OP3B in `testnet-run-OP3*.log`.
+In D the reserve outputs (113,637 and 340,910 zat) are the surplus of the tranches fixed at
+funding; the signers' new reserve cap allowed them. Earlier runs: OP5*, OP4* and OP3* in the logs.
 
 ## CrowdStore mode (marketplace-held keys, PriceLock via an exchange)
 
