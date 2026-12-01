@@ -623,12 +623,38 @@ function writeLedger(keyPath: string, l: Ledger) {
  * refused. An expired transaction is redone under a new stage seq (stage_abandoned).
  */
 export function claimStage(keyPath: string, stageId: string, sighash: string, expiryHeight: number | undefined): void {
-  const l = readLedger(keyPath);
-  const old = l[stageId];
-  if (old && old.sighash !== sighash)
-    throw new Error(`stage ${stageId} was already signed for sighash ${old.sighash}: refusing a second transaction for the same stage (an expired one is redone under a new stage seq)`);
-  l[stageId] = { sighash, expiry_height: expiryHeight, at: new Date().toISOString() };
-  writeLedger(keyPath, l);
+  withLedgerLock(keyPath, () => {
+    const l = readLedger(keyPath);
+    const old = l[stageId];
+    if (old && old.sighash !== sighash)
+      throw new Error(`stage ${stageId} was already signed for sighash ${old.sighash}: refusing a second transaction for the same stage (an expired one is redone under a new stage seq)`);
+    l[stageId] = { sighash, expiry_height: expiryHeight, at: new Date().toISOString() };
+    writeLedger(keyPath, l);
+  });
+}
+
+/**
+ * The ledger's read-modify-write runs under an O_EXCL lock file next to it, so two signing runs
+ * cannot both read the old ledger. A lock left behind by a crash is not broken automatically:
+ * the signer removes it after checking no other run is active.
+ */
+export function withLedgerLock<T>(keyPath: string, f: () => T): T {
+  const lock = `${ledgerPath(keyPath)}.lock`;
+  for (let i = 0; ; i++) {
+    try {
+      writeFileSync(lock, String(process.pid), { flag: "wx", mode: 0o600 });
+      break;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      if (i >= 50) throw new Error(`the ledger is locked (${lock}): another signing run is active, or one crashed; remove the lock only if none is running`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+  try {
+    return f();
+  } finally {
+    rmSync(lock, { force: true });
+  }
 }
 
 /** Take the nonces file for a commitment atomically: only one signing run can ever get it. */

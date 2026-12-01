@@ -9,8 +9,8 @@ import {
   ORDER_NETWORK_FEE_BUDGET_ZAT, ORDER_SCHEMA, applyOrderEvent, newOrder, orderFundingZat, planOrderStage, signOrderEvent, signOrderStage,
   type OrderTerms,
 } from "./milestones.ts";
-import { ORDER_FILE_SCHEMA, checkExpiry, checkStageAmounts, classifyDeposit, parseReceivedNotes, claimNonces, claimStage, medianQuote, readLedger, type OrderFile } from "./order-files.ts";
-import { existsSync, writeFileSync } from "node:fs";
+import { ORDER_FILE_SCHEMA, ledgerPath, withLedgerLock, checkExpiry, checkStageAmounts, classifyDeposit, parseReceivedNotes, claimNonces, claimStage, medianQuote, readLedger, type OrderFile } from "./order-files.ts";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 
 const dir = mkdtempSync(join(tmpdir(), "of-"));
 const op = loadArbiterKey(join(dir, "op.pem"));
@@ -129,4 +129,13 @@ test("N2: a PCZT must expire, soon, and not yet, at the signer's own tip", () =>
   assert.throws(() => checkExpiry(100, 100), /expired/);
   assert.throws(() => checkExpiry(201, 100), /more than 100 blocks/);
   checkExpiry(140, 100);
+});
+
+test("M4: the ledger update runs under an exclusive lock", () => {
+  const key = join(dir, "lock", "policy.key.json");
+  mkdirSync(join(dir, "lock"), { recursive: true });
+  writeFileSync(`${ledgerPath(key)}.lock`, "1");
+  assert.throws(() => claimStage(key, "OF-test/9-refund", "cc", 1), /the ledger is locked/);
+  withLedgerLock(join(dir, "other.key.json"), () => assert.ok(existsSync(`${ledgerPath(join(dir, "other.key.json"))}.lock`)));
+  assert.ok(!existsSync(`${ledgerPath(join(dir, "other.key.json"))}.lock`));
 });
