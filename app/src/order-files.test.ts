@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadArbiterKey } from "./verdict.ts";
 import { localQuoteSigner } from "./pricelock.ts";
@@ -134,10 +134,16 @@ test("N2: a PCZT must expire, soon, and not yet, at the signer's own tip", () =>
 test("M4: the ledger update runs under an exclusive lock", () => {
   const key = join(dir, "lock", "policy.key.json");
   mkdirSync(join(dir, "lock"), { recursive: true });
-  writeFileSync(`${ledgerPath(key)}.lock`, "1");
+  // A lock held by a live process (this one) is respected...
+  writeFileSync(`${ledgerPath(key)}.lock`, JSON.stringify({ pid: process.pid, host: hostname() }));
   assert.throws(() => claimStage(key, "OF-test/9-refund", "cc", 1), /the ledger is locked/);
   withLedgerLock(join(dir, "other.key.json"), () => assert.ok(existsSync(`${ledgerPath(join(dir, "other.key.json"))}.lock`)));
   assert.ok(!existsSync(`${ledgerPath(join(dir, "other.key.json"))}.lock`));
+  // ...one left by a dead process on this host is broken safely; one from another host is not.
+  writeFileSync(`${ledgerPath(key)}.lock`, JSON.stringify({ pid: 2_147_483_000, host: hostname() }));
+  claimStage(key, "OF-test/9-refund", "cc", 1);
+  writeFileSync(`${ledgerPath(key)}.lock`, JSON.stringify({ pid: 2_147_483_000, host: "elsewhere" }));
+  assert.throws(() => claimStage(key, "OF-test/9-refund", "cc", 1), /remove the lock by hand/);
 });
 
 test("N5: ZEC rises 10% between funding and payout: the payout and the refund still pass the signer's caps", () => {
