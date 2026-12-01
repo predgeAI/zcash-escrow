@@ -79,6 +79,12 @@ export type OrderEvent =
    * (`escrow_zat` in `notes` notes) goes back to the client with a return_deposit stage.
    */
   | { type: "deposit_rejected"; reason: string; escrow_zat: number; notes: number }
+  /**
+   * The transaction for the next stage expired before it was mined (its expiry height has
+   * passed): that stage seq is closed unexecuted and the payout is redone under the next seq.
+   * Each signer checks against its own chain tip that the named transaction can no longer be mined.
+   */
+  | { type: "stage_abandoned"; stage_id: string; sighash: string; expiry_height: number }
   | { type: "escrow_verified"; terms_sha256: string; group_ak: string; dkg_transcript: string | null; escrow_address: string; escrow_ufvk: string };
 
 export type Issuer = "operator" | "arbiter" | "policy";
@@ -98,6 +104,7 @@ const EVENT_ISSUERS: Record<OrderEvent["type"], Issuer[]> = {
   dispute_resolved: ["arbiter"],
   escrow_verified: ["operator", "arbiter", "policy"],
   deposit_rejected: ["policy", "arbiter"],
+  stage_abandoned: ["policy", "arbiter"],
 };
 
 /** The terms' public key for an issuer. */
@@ -283,6 +290,13 @@ export function applyOrderEvent(state: OrderState, se: SignedOrderEvent): OrderS
       if (s.accepted && !MILESTONES.some((m) => s.shares[m] === "locked")) illegal("the client accepted: no locked milestone is left to dispute");
       s.disputed = true;
       break;
+    case "stage_abandoned": {
+      if (s.status !== "funded") illegal("no stage to abandon");
+      if (!ev.stage_id.startsWith(`${t.order_id}/${s.next_stage_seq}-`)) illegal(`stage_abandoned must name the pending stage seq ${s.next_stage_seq}`);
+      if (!/^[0-9a-f]{64}$/.test(ev.sighash) || !isInt(ev.expiry_height, 1)) illegal("stage_abandoned needs the sighash and expiry height of the expired transaction");
+      s.next_stage_seq += 1;
+      break;
+    }
     case "deposit_rejected": {
       if (s.status !== "created") illegal("deposit_rejected comes instead of funding, not after it");
       if (!isInt(ev.escrow_zat, 1) || !isInt(ev.notes, 1)) illegal("deposit_rejected needs the escrow balance and its note count");

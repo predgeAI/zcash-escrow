@@ -9,7 +9,7 @@ import {
   ORDER_NETWORK_FEE_BUDGET_ZAT, ORDER_SCHEMA, applyOrderEvent, newOrder, orderFundingZat, planOrderStage, signOrderEvent, signOrderStage,
   type OrderTerms,
 } from "./milestones.ts";
-import { ORDER_FILE_SCHEMA, checkStageAmounts, classifyDeposit, parseReceivedNotes, claimNonces, claimStage, medianQuote, readLedger, type OrderFile } from "./order-files.ts";
+import { ORDER_FILE_SCHEMA, checkExpiry, checkStageAmounts, classifyDeposit, parseReceivedNotes, claimNonces, claimStage, medianQuote, readLedger, type OrderFile } from "./order-files.ts";
 import { existsSync, writeFileSync } from "node:fs";
 
 const dir = mkdtempSync(join(tmpdir(), "of-"));
@@ -56,10 +56,7 @@ test("M4: the ledger pins one sighash per stage; nonces are claimed once", () =>
   claimStage(key, "OF-test/1-preview_payout", "aa", 4_700_040);
   claimStage(key, "OF-test/1-preview_payout", "aa", 4_700_040); // another spend of the same transaction
   assert.throws(() => claimStage(key, "OF-test/1-preview_payout", "bb", 4_700_100), /already signed for sighash aa/);
-  // Only after the first transaction has expired, and only by naming it.
-  assert.throws(() => claimStage(key, "OF-test/1-preview_payout", "bb", 4_700_100, { expiredSighash: "aa", chainHeight: 4_700_040 }), /already signed/);
-  claimStage(key, "OF-test/1-preview_payout", "bb", 4_700_100, { expiredSighash: "aa", chainHeight: 4_700_041 });
-  assert.equal(readLedger(key)["OF-test/1-preview_payout"].sighash, "bb");
+  assert.equal(readLedger(key)["OF-test/1-preview_payout"].sighash, "aa");
   const n = join(dir, "n1.json");
   writeFileSync(n, "{}");
   const inuse = claimNonces(n);
@@ -122,4 +119,11 @@ test("N1: the terms' event keys must be the keys that signed the DKG round-1 fil
   // Predge puts another arbiter key into the terms: every signer's check refuses.
   assert.throws(() => checkTermsAgainstGroup({ ...t, arbiter_pubkey: op.pubHex }, join(d, "operator", "group.json")), /arbiter key .* is not the key that signed/);
   assert.throws(() => checkTermsAgainstGroup({ ...t, policy_pubkey: undefined }, join(d, "operator", "group.json")), /policy key/);
+});
+
+test("N2: a PCZT must expire, soon, and not yet, at the signer's own tip", () => {
+  assert.throws(() => checkExpiry(0, 100), /no expiry height/);
+  assert.throws(() => checkExpiry(100, 100), /expired/);
+  assert.throws(() => checkExpiry(201, 100), /more than 100 blocks/);
+  checkExpiry(140, 100);
 });

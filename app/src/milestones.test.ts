@@ -173,3 +173,18 @@ test("M5: a rejected deposit goes back whole to the client with return_deposit, 
   // Not after funding.
   assert.throws(() => applyOrderEvent(funded(), signOrderEvent(funded(), { type: "deposit_rejected", reason: "x", escrow_zat: 1, notes: 1 }, "arbiter", arb)), /instead of funding/);
 });
+
+test("N2: an expired stage is abandoned and redone under the next seq", () => {
+  const pol = loadArbiterKey(join(dir, "pol-n2.pem"));
+  const t = { ...terms(), policy_pubkey: pol.pubHex };
+  let s = newOrder(t);
+  const quote = q.quote(4_000_000_000);
+  s = applyOrderEvent(s, signOrderEvent(s, { type: "funded", funded_zat: orderFundingZat(t, quote), quote, paid_at: new Date().toISOString() }, "policy", pol));
+  s = ev(s, { type: "preview_delivered", evidence_sha256: H, note: "p" });
+  const first = planOrderStage(s, { stage: "preview_payout", quote: q.quote(4_000_000_000), issuer: "policy" });
+  assert.throws(() => applyOrderEvent(s, signOrderEvent(s, { type: "stage_abandoned", stage_id: "OP-test/2-preview_payout", sighash: H, expiry_height: 10 }, "policy", pol)), /pending stage seq 1/);
+  s = applyOrderEvent(s, signOrderEvent(s, { type: "stage_abandoned", stage_id: first.stage_id, sighash: H, expiry_height: 10 }, "policy", pol));
+  const again = planOrderStage(s, { stage: "preview_payout", quote: q.quote(4_000_000_000), issuer: "policy" });
+  assert.equal(again.stage_id, "OP-test/2-preview_payout");
+  assert.throws(() => applyOrderEvent(s, signOrderEvent(s, { type: "stage_abandoned", stage_id: "OP-test/2-preview_payout", sighash: H, expiry_height: 10 }, "operator", op)), /must be issued by the policy or the arbiter/);
+});

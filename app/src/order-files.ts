@@ -281,6 +281,24 @@ export async function waitFunding(dir: string, policyKey: string, maxUsdCents: n
 /** The memo the payment request asks the client to use. */
 const fundingMemo = (t: OrderTerms) => `zescrow fund ${t.order_id} terms ${sha256(canonical(t)).slice(0, 16)}`;
 
+/** Coordinator: the stage's transaction expired unmined (checked at this wallet's tip); redo the payout under the next seq. */
+export function abandonStage(dir: string, keyPath: string, issuer: Issuer, stagePath: string, pczt: string, maxUsdCents: number): SignedOrderEvent {
+  const file = join(dir, "order.json");
+  const o = loadOrderFile(file);
+  const ss = readJson<SignedOrderStage>(stagePath);
+  const st = orderFileState(o, maxUsdCents);
+  const c = checkPayout(pczt, { to: ss.instruction.payments[0].to, min: 0 });
+  const tip = balance(join(dir, "wallet")).tip;
+  if (!c.expiry_height || tip <= c.expiry_height) throw new Error(`the transaction can still be mined until height ${c.expiry_height} (tip ${tip}): wait`);
+  const se = signOrderEvent(st, { type: "stage_abandoned", stage_id: ss.instruction.stage_id, sighash: c.sighash, expiry_height: c.expiry_height }, issuer, eventKey(keyPath));
+  applyOrderEvent(st, se);
+  o.events.push(se);
+  writeJson(file, o);
+  writeJson(join(dir, `event-${se.envelope.seq}-stage_abandoned.json`), se);
+  say(`order ${o.terms.order_id}: stage ${ss.instruction.stage_id} abandoned (expired at ${c.expiry_height}, tip ${tip}); the payout is redone as stage ${st.next_stage_seq + 1}`);
+  return se;
+}
+
 /** Coordinator or arbiter: record a deposit that is not the requested one, so it can be returned. */
 export function rejectDeposit(dir: string, keyPath: string, issuer: Issuer, reason: string, maxUsdCents: number, allowMainnet: boolean): SignedOrderEvent {
   needMainnetFlag(allowMainnet);
@@ -388,6 +406,37 @@ const stageSeq = (ss: SignedOrderStage) => ss.instruction.seq;
  * this moment; another signer, who may answer hours later, checks it at the instruction's
  * issued_at, which must be at most SIGNER_MAX_DELAY_S old (the transaction expires sooner anyway).
  */
+/** Most blocks a PCZT's expiry may lie above the signer's own chain tip (zcash-devtool uses 40). */
+export const MAX_EXPIRY_AHEAD = 100;
+
+/** The signer's own chain tip: from its view-only wallet (synced via lightwalletd) or typed with --chain-tip. */
+export interface SignerChain { wallet?: string; chainTip?: number }
+export function signerTip(c: SignerChain): number {
+  if (c.wallet) return balance(c.wallet).tip;
+  if (c.chainTip !== undefined && Number.isSafeInteger(c.chainTip) && c.chainTip > 0) return c.chainTip;
+  throw new Error("give --wallet <your view-only wallet of the escrow> (preferred) or --chain-tip <current height you looked up yourself>");
+}
+
+/** A PCZT must expire, soon, and not yet. */
+export function checkExpiry(expiry: number | undefined, tip: number) {
+  if (!expiry) throw new Error("the PCZT has no expiry height (0): it could be mined at any time later, refusing");
+  if (expiry <= tip) throw new Error(`the PCZT expired at height ${expiry} (your tip is ${tip})`);
+  if (expiry > tip + MAX_EXPIRY_AHEAD) throw new Error(`the PCZT expires at ${expiry}, more than ${MAX_EXPIRY_AHEAD} blocks above your tip ${tip}: refusing`);
+}
+
+/** Every stage_abandoned in the log names a transaction this signer's tip shows as expired. */
+function checkAbandoned(o: OrderFile, keyPath: string, tip: number) {
+  const ledger = readLedger(keyPath);
+  for (const e of o.events) {
+    const ev = e.envelope.event;
+    if (ev.type !== "stage_abandoned") continue;
+    const mine = ledger[ev.stage_id];
+    const expiry = mine && mine.sighash === ev.sighash && mine.expiry_height ? mine.expiry_height : ev.expiry_height;
+    if (mine && mine.sighash !== ev.sighash) throw new Error(`stage_abandoned names sighash ${ev.sighash} for ${ev.stage_id}, but you signed ${mine.sighash}`);
+    if (tip <= expiry) throw new Error(`stage ${ev.stage_id} is marked abandoned, but its transaction can still be mined until height ${expiry} (your tip ${tip})`);
+  }
+}
+
 export interface SignerPriceCheck {
   /** The signer's own ZEC/USD price (USD micros), e.g. its own look at several exchanges. Mandatory on mainnet when signing. */
   referenceMicros?: number;
@@ -469,7 +518,7 @@ const keyInfo = (keyPath: string) => readJson<KeyFile>(keyPath);
  * the PCZT on its own copy of the order and makes one commitment per spend of that PCZT, so no
  * nonce waits on disk longer than one payout. Without `stage`: a pool of `count` commitments.
  */
-export function commitPool(keyPath: string, dir: string, count: number, stage?: { order: string; stage: string; pczt: string; maxUsdCents: number; eventKey?: string } & SignerPriceCheck): string[] {
+export function commitPool(keyPath: string, dir: string, count: number, stage?: { order: string; stage: string; pczt: string; maxUsdCents: number; eventKey?: string } & SignerPriceCheck & SignerChain): string[] {
   const { party } = keyInfo(keyPath);
   let n = count;
   let tag = "";
@@ -478,7 +527,10 @@ export function commitPool(keyPath: string, dir: string, count: number, stage?: 
     const ss = readJson<SignedOrderStage>(stage.stage);
     needReference(stage);
     signerPreconditions(o, stage.maxUsdCents, { key: keyPath, dir, eventKey: stage.eventKey });
+    const tip = signerTip(stage);
+    checkAbandoned(o, keyPath, tip);
     const { check } = checkStage(o, ss, stage.pczt, { ...stage, coordinator: false });
+    checkExpiry(check.expiry_height, tip);
     say(`${party}: order ${o.terms.order_id}`);
     describe(o, ss, check);
     n = check.alphas.length;
@@ -549,19 +601,14 @@ function writeLedger(keyPath: string, l: Ledger) {
 
 /**
  * Record (stage -> sighash) before any share for it is released. The same sighash may be signed
- * again (another spend of the same transaction); a different one only replaces an entry whose
- * transaction has expired: the signer gives the old sighash and a chain height it looked up
- * itself that is past that transaction's expiry height.
+ * again (another spend of the same transaction); a different one for the same stage is always
+ * refused. An expired transaction is redone under a new stage seq (stage_abandoned).
  */
-export function claimStage(keyPath: string, stageId: string, sighash: string, expiryHeight: number | undefined, replace?: { expiredSighash: string; chainHeight: number }): void {
+export function claimStage(keyPath: string, stageId: string, sighash: string, expiryHeight: number | undefined): void {
   const l = readLedger(keyPath);
   const old = l[stageId];
-  if (old && old.sighash !== sighash) {
-    const expired = replace && replace.expiredSighash === old.sighash && old.expiry_height !== undefined && replace.chainHeight > old.expiry_height;
-    if (!expired)
-      throw new Error(`stage ${stageId} was already signed for sighash ${old.sighash}${old.expiry_height !== undefined ? ` (expires after height ${old.expiry_height})` : ""}: refusing a second transaction for the same stage` +
-        " (once the first has expired, pass --expired-sighash <old> --chain-height <current height from a block explorer>)");
-  }
+  if (old && old.sighash !== sighash)
+    throw new Error(`stage ${stageId} was already signed for sighash ${old.sighash}: refusing a second transaction for the same stage (an expired one is redone under a new stage seq)`);
   l[stageId] = { sighash, expiry_height: expiryHeight, at: new Date().toISOString() };
   writeLedger(keyPath, l);
 }
@@ -584,13 +631,15 @@ export function claimNonces(nonces: string): string {
  * The nonces are claimed atomically (renamed to .inuse); the ledger next to the key share records
  * stage -> sighash before any share is released, and a second transaction for a stage is refused.
  */
-export function signStage(opts: { order: string; stage: string; pczt: string; key: string; packages: string[]; dir: string; maxUsdCents: number; coordinator: boolean; allowMainnet?: boolean; replace?: { expiredSighash: string; chainHeight: number }; eventKey?: string } & SignerPriceCheck): string[] {
+export function signStage(opts: { order: string; stage: string; pczt: string; key: string; packages: string[]; dir: string; maxUsdCents: number; coordinator: boolean; allowMainnet?: boolean; eventKey?: string } & SignerPriceCheck & SignerChain): string[] {
   needMainnetFlag(!!opts.allowMainnet);
   needReference(opts);
   const o = loadOrderFile(opts.order);
   const ss = readJson<SignedOrderStage>(opts.stage);
   const me = keyInfo(opts.key);
   signerPreconditions(o, opts.maxUsdCents, opts);
+  const tip = signerTip(opts);
+  checkAbandoned(o, opts.key, tip);
   const { expect, check } = checkStage(o, ss, opts.pczt, { ...opts });
   say(`${me.party}: order ${o.terms.order_id}`);
   describe(o, ss, check);
@@ -600,7 +649,8 @@ export function signStage(opts: { order: string; stage: string; pczt: string; ke
   const used = join(opts.dir, "used");
   if (existsSync(used)) mine.push(...readdirSync(used).filter((f) => f.startsWith(`${me.party}-`) && f.endsWith(".commit.json")).map((f) => join(used, f)));
   // The ledger entry is written before any share leaves this machine.
-  claimStage(opts.key, ss.instruction.stage_id, check.sighash, check.expiry_height, opts.replace);
+  checkExpiry(check.expiry_height, tip);
+  claimStage(opts.key, ss.instruction.stage_id, check.sighash, check.expiry_height);
   const out: string[] = [];
   for (const pk of opts.packages) {
     const p = readJson<{ schema: string; stage_id: string; sighash: string; alpha: string; package: { signing_commitments: Record<string, unknown> } }>(pk);
@@ -827,6 +877,7 @@ export const ORDER_USAGE = `order commands (each party runs only its own; ZESCRO
   op / arb  order event --order <order.json> --key <pem> --as operator|arbiter --type preview_delivered|accepted|dispute_opened|dispute_resolved
               [--evidence <file> | --evidence-text <text>] [--note <text>] [--by buyer|seller] [--reason <text>...] [--decision release_seller|refund_buyer] [--out-dir <d>]
   op / arb  order verify-escrow --order <order.json> --group <group.json> --key <pem> --as operator|arbiter   before funding
+  policy    order abandon-stage --dir <d> --key <pem> --stage <stage.json> --pczt <p>   its tx expired unmined: redo under the next seq
   policy    order reject-deposit --dir <d> --key <pem> --reason <text>        deposit late / wrong / several notes: return it (stage return_deposit)
   policy    order add --dir <d> --events <event.json>...
   policy    order stage --dir <d> --key <pem> --stage preview_payout|acceptance_payout|refund --quote-key <pem> (--prices ... | --price-usd <n>)
@@ -835,7 +886,7 @@ export const ORDER_USAGE = `order commands (each party runs only its own; ZESCRO
   policy    order package --dir <d> --stage <stage.json> --pczt <p> --commits <a.commit.json> <b.commit.json>
   signer    order sign --order <order.json> --stage <stage.json> --pczt <p> --key <party.key.json> --packages <package.json>... --dir <d> [--coordinator] [--allow-mainnet]
   policy    order finish --dir <d> --stage <stage.json> --pczt <p> --shares <a.sigshare.json> <b.sigshare.json> [--allow-mainnet]
-  commit and sign take --reference-price-usd <your own ZEC/USD price> (mandatory on mainnet) and --max-stage-zat <n>
+  commit and sign need --event-key <pem> and --wallet <view-only wallet> (or --chain-tip <height>); they take --reference-price-usd <your own ZEC/USD price> (mandatory on mainnet) and --max-stage-zat <n>
   every command that reads an order takes --max-order-usd <n> (default 200)`;
 
 export async function orderCli(argv: string[]) {
@@ -875,6 +926,8 @@ export async function orderCli(argv: string[]) {
         by: f.by?.[0] as "buyer" | "seller" | undefined, reason: f.reason, decision: f.decision?.[0] as EventArgs["decision"],
       }, one("out-dir", dirname(one("order"))), max, f.group?.[0]);
     }
+    case "abandon-stage":
+      return void abandonStage(one("dir"), one("key"), (f.as?.[0] ?? "policy") as Issuer, one("stage"), one("pczt"), max);
     case "reject-deposit":
       return void rejectDeposit(one("dir"), one("key"), (f.as?.[0] ?? "policy") as Issuer, one("reason"), max, allow);
     case "add":
@@ -889,12 +942,12 @@ export async function orderCli(argv: string[]) {
     case "commit":
       if (f.stage) needMainnetFlag(allow);
       return void commitPool(one("key"), one("dir"), Number(one("count", "1")),
-        f.stage ? { order: one("order"), stage: one("stage"), pczt: one("pczt"), maxUsdCents: max, referenceMicros: refMicros(), maxStageZat: maxStageZat(), eventKey: f["event-key"]?.[0] } : undefined);
+        f.stage ? { order: one("order"), stage: one("stage"), pczt: one("pczt"), maxUsdCents: max, referenceMicros: refMicros(), maxStageZat: maxStageZat(), eventKey: f["event-key"]?.[0], wallet: f.wallet?.[0], chainTip: f["chain-tip"] ? Number(f["chain-tip"][0]) : undefined } : undefined);
     case "package":
       return void makePackages(one("dir"), one("stage"), one("pczt"), f.commits ?? [], max);
     case "sign":
       return void signStage({ order: one("order"), stage: one("stage"), pczt: one("pczt"), key: one("key"), packages: f.packages ?? [], dir: one("dir"), maxUsdCents: max, coordinator: !!f.coordinator, referenceMicros: refMicros(), maxStageZat: maxStageZat(),
-        allowMainnet: allow, eventKey: f["event-key"]?.[0], replace: f["expired-sighash"] ? { expiredSighash: one("expired-sighash"), chainHeight: Number(one("chain-height")) } : undefined });
+        allowMainnet: allow, eventKey: f["event-key"]?.[0], wallet: f.wallet?.[0], chainTip: f["chain-tip"] ? Number(f["chain-tip"][0]) : undefined });
     case "finish":
       return void (await finishStage(one("dir"), one("stage"), one("pczt"), f.shares ?? [], max, allow));
     default:
