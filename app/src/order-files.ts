@@ -483,10 +483,12 @@ export function checkStageAmounts(o: OrderFile, ss: SignedOrderStage, opts: Sign
     const fair = zatForFiat(ins.fiat_usd_cents, opts.referenceMicros);
     const bound = Math.floor((fair * (10_000 + o.terms.price_tolerance_bps)) / 10_000);
     if (ins.payments[0].zat > bound) throw new Error(`stage pays ${ins.payments[0].zat} zat to the ${ins.payments[0].party}, above $${(ins.fiat_usd_cents / 100).toFixed(2)} at this signer's price (${bound} zat with tolerance)`);
-    // The reserve gets at most the network-fee budget plus the price tolerance on the amount due.
+    // The reserve gets at most the network-fee budget, the PriceLock surplus of the tranche fixed at
+    // funding over the amount due at this signer's price (ZEC rose since funding), and the tolerance.
     const reserve = ins.payments.filter((p) => p.party === "reserve").reduce((a, p) => a + p.zat, 0);
-    const reserveCap = o.terms.network_fee_budget_zat + Math.floor((fair * o.terms.price_tolerance_bps) / 10_000);
-    if (reserve > reserveCap) throw new Error(`stage pays ${reserve} zat to the reserve, above this signer's cap of ${reserveCap} zat (fee budget + ${o.terms.price_tolerance_bps} bps of the amount due at its price)`);
+    const surplus = Math.max(0, ins.tranche_zat - fair);
+    const reserveCap = o.terms.network_fee_budget_zat + surplus + Math.floor((fair * o.terms.price_tolerance_bps) / 10_000);
+    if (reserve > reserveCap) throw new Error(`stage pays ${reserve} zat to the reserve, above this signer's cap of ${reserveCap} zat (fee budget + surplus ${surplus} of the tranche over the amount due at its price + ${o.terms.price_tolerance_bps} bps)`);
   }
 }
 
@@ -599,7 +601,54 @@ function renameUsed(f: string) {
 }
 
 /** One entry per stage this key share signed: the only sighash it may sign for that stage. */
-export interface LedgerEntry { sighash: string; expiry_height?: number; at: string }
+export interface LedgerEntry {
+  sighash: string;
+  expiry_height?: number;
+  at: string;
+  /** Funding acknowledgement: the funding quote's price and this signer's own price at that time. */
+  funding_price_micros?: number;
+  reference_micros?: number;
+}
+
+const fundingKey = (orderId: string) => `funding/${orderId}`;
+
+/**
+ * A signer, soon after Predge records the deposit: check the funding quote against its own price
+ * at that time (within the terms' tolerance) and the deposit against its own view-only wallet,
+ * then record the acknowledgement in its ledger. commit and sign refuse a funded order until this
+ * signer acknowledged that funding: the tranches every later payout is priced from come from it.
+ */
+export function ackFunding(opts: { order: string; key: string; dir: string; maxUsdCents: number; referenceMicros?: number; wallet?: string }) {
+  if (opts.referenceMicros === undefined) throw new Error("give --reference-price-usd <your own ZEC/USD price now>");
+  if (MAINNET && !opts.wallet) throw new Error("on mainnet give --wallet <your view-only wallet of the escrow>");
+  const o = loadOrderFile(opts.order);
+  const st = signerOrderState(o, opts.maxUsdCents, groupFor(opts));
+  const funded = o.events.find((e) => e.envelope.event.type === "funded");
+  if (!funded || funded.envelope.event.type !== "funded") throw new Error("the order has no funded event");
+  const q = funded.envelope.event.quote.quote.price_micros;
+  const diffBps = (Math.abs(q - opts.referenceMicros) * 10_000) / opts.referenceMicros;
+  if (diffBps > o.terms.price_tolerance_bps)
+    throw new Error(`the funding quote $${(q / 1e6).toFixed(2)} is ${diffBps.toFixed(0)} bps from your price $${(opts.referenceMicros / 1e6).toFixed(2)}, more than ${o.terms.price_tolerance_bps}: do not acknowledge; tell Predge and the arbiter`);
+  if (opts.wallet) checkOnChain(o, st, opts.wallet);
+  const h = sha256(canonical(funded.envelope));
+  withLedgerLock(opts.key, () => {
+    const l = readLedger(opts.key);
+    const old = l[fundingKey(o.terms.order_id)];
+    if (old && old.sighash !== h) throw new Error("you acknowledged another funded event for this order");
+    l[fundingKey(o.terms.order_id)] = { sighash: h, at: new Date().toISOString(), funding_price_micros: q, reference_micros: opts.referenceMicros };
+    writeLedger(opts.key, l);
+  });
+  say(`${keyInfo(opts.key).party}: funding of ${o.terms.order_id} acknowledged: ${st.funded_zat} zat at $${(q / 1e6).toFixed(2)}/ZEC, your price $${(opts.referenceMicros / 1e6).toFixed(2)} (${diffBps.toFixed(0)} bps)`);
+}
+
+/** commit and sign: a funded order needs this signer's own acknowledgement of that funding. */
+function needFundingAck(o: OrderFile, keyPath: string) {
+  const funded = o.events.find((e) => e.envelope.event.type === "funded");
+  if (!funded) return;
+  const ack = readLedger(keyPath)[fundingKey(o.terms.order_id)];
+  if (!ack || ack.sighash !== sha256(canonical(funded.envelope)))
+    throw new Error("you have not acknowledged this order's funding: run order ack-funding with your own price (soon after the deposit is recorded)");
+}
 export type Ledger = Record<string, LedgerEntry>;
 /** The ledger sits at a fixed path next to the key share, whatever directory a command is run with. */
 export const ledgerPath = (keyPath: string) => join(dirname(keyPath), "signed-stages.json");
@@ -737,6 +786,7 @@ function signerPreconditions(o: OrderFile, maxUsdCents: number, opts: { key: str
   const pub = eventKey(opts.eventKey).pubHex;
   const mine = o.events.find((e) => e.envelope.event.type === "escrow_verified" && e.envelope.issuer === role && e.envelope.issuer_pubkey === pub);
   if (!mine) throw new Error(`no escrow_verified signed by the ${role} with ${pub.slice(0, 16)}… in this order: run order verify-escrow first`);
+  needFundingAck(o, opts.key);
 }
 
 function groupFor(opts: { key: string; dir: string }): string {
@@ -928,6 +978,7 @@ export const ORDER_USAGE = `order commands (each party runs only its own; ZESCRO
   op / arb  order event --order <order.json> --key <pem> --as operator|arbiter --type preview_delivered|accepted|dispute_opened|dispute_resolved
               [--evidence <file> | --evidence-text <text>] [--note <text>] [--by buyer|seller] [--reason <text>...] [--decision release_seller|refund_buyer] [--out-dir <d>]
   op / arb  order verify-escrow --order <order.json> --group <group.json> --key <pem> --as operator|arbiter   before funding
+  signer    order ack-funding --order <order.json> --key <party.key.json> --reference-price-usd <n> --wallet <view-only wallet>   after funding
   policy    order abandon-stage --dir <d> --key <pem> --stage <stage.json> --pczt <p>   its tx expired unmined: redo under the next seq
   policy    order reject-deposit --dir <d> --key <pem> --reason <text>        deposit late / wrong / several notes: return it (stage return_deposit)
   policy    order add --dir <d> --events <event.json>...
@@ -977,6 +1028,8 @@ export async function orderCli(argv: string[]) {
         by: f.by?.[0] as "buyer" | "seller" | undefined, reason: f.reason, decision: f.decision?.[0] as EventArgs["decision"],
       }, one("out-dir", dirname(one("order"))), max, f.group?.[0]);
     }
+    case "ack-funding":
+      return ackFunding({ order: one("order"), key: one("key"), dir: one("dir", dirname(one("key"))), maxUsdCents: max, referenceMicros: refMicros(), wallet: f.wallet?.[0] });
     case "abandon-stage":
       return void abandonStage(one("dir"), one("key"), (f.as?.[0] ?? "policy") as Issuer, one("stage"), one("pczt"), max);
     case "reject-deposit":

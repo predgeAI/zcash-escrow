@@ -154,6 +154,10 @@ if [ "$KIND" = C ]; then
 fi
 z order wait-funding --dir "$OD" --policy-key "$PO/policy-ed25519.pem"
 send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
+step "each signer acknowledges the funding: the funding quote against its own price now, the deposit against its own wallet"
+z order ack-funding --order "$OP/order.json" --key "$OP/operator.key.json" --reference-price-usd "$(ref 1.003)" --wallet "$OP/view"
+z order ack-funding --order "$AR/order.json" --key "$AR/arbiter.key.json" --reference-price-usd "$(ref 0.997)" --wallet "$AR/view"
+z order ack-funding --order "$OD/order.json" --key "$PO/policy.key.json" --dir "$PO" --reference-price-usd "$PRICE" --wallet "$OD/wallet"
 
 step "operator: preview delivered (signed on the operator's machine)"
 z order event --order "$OP/order.json" --group "$OP/group.json" --key "$OP/operator-ed25519.pem" --as operator --type preview_delivered \

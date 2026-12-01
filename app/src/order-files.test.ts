@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { loadArbiterKey } from "./verdict.ts";
 import { localQuoteSigner } from "./pricelock.ts";
 import {
-  ORDER_NETWORK_FEE_BUDGET_ZAT, ORDER_SCHEMA, applyOrderEvent, newOrder, orderFundingZat, planOrderStage, signOrderEvent, signOrderStage,
+  ORDER_NETWORK_FEE_BUDGET_ZAT, ORDER_SCHEMA, applyOrderEvent, applyOrderStage, newOrder, orderFundingZat, planOrderStage, signOrderEvent, signOrderStage,
   type OrderTerms,
 } from "./milestones.ts";
 import { ORDER_FILE_SCHEMA, ledgerPath, withLedgerLock, checkExpiry, checkStageAmounts, classifyDeposit, parseReceivedNotes, claimNonces, claimStage, medianQuote, readLedger, type OrderFile } from "./order-files.ts";
@@ -138,4 +138,24 @@ test("M4: the ledger update runs under an exclusive lock", () => {
   assert.throws(() => claimStage(key, "OF-test/9-refund", "cc", 1), /the ledger is locked/);
   withLedgerLock(join(dir, "other.key.json"), () => assert.ok(existsSync(`${ledgerPath(join(dir, "other.key.json"))}.lock`)));
   assert.ok(!existsSync(`${ledgerPath(join(dir, "other.key.json"))}.lock`));
+});
+
+test("N5: ZEC rises 10% between funding and payout: the payout and the refund still pass the signer's caps", () => {
+  // Funded at $40 (tranches fixed then); paid out at $44, the signer's own price also $44.
+  let s = newOrder(terms);
+  const fq = q.quote(40_000_000);
+  s = applyOrderEvent(s, signOrderEvent(s, { type: "funded", funded_zat: orderFundingZat(terms, fq), quote: fq, paid_at: new Date().toISOString() }, "operator", op));
+  s = applyOrderEvent(s, signOrderEvent(s, { type: "preview_delivered", evidence_sha256: H, note: "p" }, "operator", op));
+  const pay = signOrderStage(planOrderStage(s, { stage: "preview_payout", quote: q.quote(44_000_000) }), op);
+  const reserve = pay.instruction.payments.find((p) => p.party === "reserve")!.zat;
+  assert.ok(reserve > 10_000_000, `surplus to the reserve: ${reserve}`);
+  checkStageAmounts(file, pay, { referenceMicros: 44_000_000 });
+  s = applyOrderStage(s, pay);
+  s = applyOrderEvent(s, signOrderEvent(s, { type: "dispute_opened", by: "buyer", reason: "x" }, "arbiter", arb));
+  s = applyOrderEvent(s, signOrderEvent(s, { type: "dispute_resolved", decision: "refund_buyer", reasons: ["x"] }, "arbiter", arb));
+  const refund = signOrderStage(planOrderStage(s, { stage: "refund", quote: q.quote(44_000_000) }), op);
+  checkStageAmounts(file, refund, { referenceMicros: 44_000_000 });
+  // A reserve output beyond the surplus, the fee budget and the tolerance is still refused.
+  const padded = { ...refund, instruction: { ...refund.instruction, payments: refund.instruction.payments.map((p) => (p.party === "reserve" ? { ...p, zat: p.zat + 5_000_000 } : p)) } };
+  assert.throws(() => checkStageAmounts(file, padded, { referenceMicros: 44_000_000 }), /to the reserve, above this signer's cap/);
 });
