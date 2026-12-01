@@ -301,7 +301,20 @@ steps in its own directory; everything exchanged is a public file.
 - **Refund without the operator:** when the operator is the seller and does not act, the arbiter
   records the client's dispute, decides it, and arbiter + policy co-signer sign the refund.
 - **Mainnet:** the `order` commands run on mainnet with `ZESCROW_NETWORK=main` and
-  `--allow-mainnet` (not run on mainnet yet). The single-machine test paths OPA/OPB stay testnet only.
+  `--allow-mainnet`. Internal rehearsal on 1 Dec 2026 (`scripts/op-mainnet-rehearsal.sh`, all three
+  roles Predge's in separate directories, every payee our own wallet, live median-of-3 quotes):
+
+| Order | Stage | Signers | Tx (height) | Outputs (zat) |
+|---|---|---|---|---|
+| RHA-1796097091 ($3.00) | deposit | client | `a772e05b69ce3333779de8b57ada610d5a81560131a5069b875a1020d10e9bf1` (3629797) | escrow 384,718 |
+| RHA-1796097091 | preview 25% | operator + policy | `bd6d8c19650edd70fac3517bb6c48c52cb49b0e9cb6a721be0b8af87e7485b23` (3629809) | seller 88,255, reserve 424, change 281,039 |
+| RHA-1796097091 | acceptance 75% | operator + policy | `660b18a667700fc462d39235dd8bb911636a1c3b199004f81dee6c9cc59bdea9` (3629817) | seller 264,973, reserve 1,066; escrow empty |
+| RHB-1796097675 ($2.00) | deposit | client | `16dde4f3c7a5b992af74162caf075fe4932d8104beec9b1de7fa86435c50ef82` (3629818) | escrow 265,693 |
+| RHB-1796097675 | preview 25% | operator + policy | `15c5717870dcffed2e882129f9109d678b7d242ee676bcbf3fae112caad2a3ee` (3629837) | seller 58,920, reserve 3, change 191,770 |
+| RHB-1796097675 | refund of the 75% | **arbiter + policy** | `2badd9bc151c7d226ff31c459093edf3aaae5a554bda768fd80cc091d792663a` (3629842) | client 176,705, reserve 65; escrow empty |
+
+  Every payout fee was 15,000 zat. Refused as expected: a second signature of a signed stage
+  (nonces already used), and an acceptance payout after the arbiter decided a refund. The single-machine test paths OPA/OPB stay testnet only.
 
 `scripts/op-three-parties.sh A|B` runs it on testnet with the three parties in three directories.
 

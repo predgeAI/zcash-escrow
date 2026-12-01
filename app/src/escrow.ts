@@ -105,7 +105,7 @@ export async function waitChain(what: string, done: () => { ok: boolean; tip: nu
     const { ok, tip } = r;
     if (ok) return tip;
     if (Date.now() > until) throw new Error(`timed out after ${minutes} min waiting for ${what} (tip ${tip})`);
-    if (tip !== shown) say(`  waiting for ${what}, testnet tip ${tip}`);
+    if (tip !== shown) say(`  waiting for ${what}, ${NETWORK === "main" ? "mainnet" : "testnet"} tip ${tip}`);
     shown = tip;
     await sleep(20_000);
   }
