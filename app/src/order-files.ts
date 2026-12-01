@@ -290,6 +290,9 @@ export function abandonStage(dir: string, keyPath: string, issuer: Issuer, stage
   const c = checkPayout(pczt, { to: ss.instruction.payments[0].to, min: 0 });
   const tip = balance(join(dir, "wallet")).tip;
   if (!c.expiry_height || tip <= c.expiry_height) throw new Error(`the transaction can still be mined until height ${c.expiry_height} (tip ${tip}): wait`);
+  checkOnChain(o, st, join(dir, "wallet"));
+  const unrecorded = unrecordedOutgoing(o, join(dir, "wallet"));
+  if (unrecorded.length) throw new Error(`the escrow wallet shows unrecorded outgoing transaction(s) ${unrecorded.join(", ")}: the stage may have been mined; do not abandon it`);
   const se = signOrderEvent(st, { type: "stage_abandoned", stage_id: ss.instruction.stage_id, sighash: c.sighash, expiry_height: c.expiry_height }, issuer, eventKey(keyPath));
   applyOrderEvent(st, se);
   o.events.push(se);
@@ -428,6 +431,14 @@ export function checkExpiry(expiry: number | undefined, tip: number) {
   if (expiry > tip + MAX_EXPIRY_AHEAD) throw new Error(`the PCZT expires at ${expiry}, more than ${MAX_EXPIRY_AHEAD} blocks above your tip ${tip}: refusing`);
 }
 
+/** Transactions in the escrow wallet that are neither a received deposit nor a recorded stage. */
+export function unrecordedOutgoing(o: OrderFile, wallet: string): string[] {
+  const recorded = new Set(o.stages.map((r) => r.txid));
+  const received = new Set(parseReceivedNotes(devtool(["wallet", "-w", wallet, "list-tx"], { quiet: true })).map((n) => n.txid));
+  const txs = JSON.parse(devtool(["wallet", "-w", wallet, "list-tx", "--json"], { quiet: true }).trim().split("\n").pop()!) as { txid: string }[];
+  return txs.map((t) => t.txid).filter((id) => !recorded.has(id) && !received.has(id));
+}
+
 /**
  * With its own view-only wallet, a signer checks every recorded transaction and that the escrow
  * holds what the order state says (for a rejected deposit: the escrow_zat that deposit_rejected
@@ -442,8 +453,17 @@ function ownWalletCheck(o: OrderFile, ss: SignedOrderStage, c: SignerChain) {
 }
 
 /** Every stage_abandoned in the log names a transaction this signer's tip shows as expired. */
-function checkAbandoned(o: OrderFile, keyPath: string, tip: number) {
+function checkAbandoned(o: OrderFile, keyPath: string, tip: number, wallet?: string) {
   const ledger = readLedger(keyPath);
+  const abandoned = o.events.some((e) => e.envelope.event.type === "stage_abandoned");
+  if (abandoned) {
+    // The abandoned transaction must not have been mined: the escrow holds what the order state
+    // says, and the wallet shows no outgoing transaction the order does not record.
+    if (!wallet) throw new Error("this order has an abandoned stage: give --wallet <your view-only wallet> to check it was never mined");
+    checkOnChain(o, orderFileState(o), wallet);
+    const unrecorded = unrecordedOutgoing(o, wallet);
+    if (unrecorded.length) throw new Error(`your wallet shows outgoing transaction(s) the order does not record: ${unrecorded.join(", ")}; an abandoned stage may have been mined: stop`);
+  }
   for (const e of o.events) {
     const ev = e.envelope.event;
     if (ev.type !== "stage_abandoned") continue;
@@ -551,7 +571,7 @@ export function commitPool(keyPath: string, dir: string, count: number, stage?: 
     needReference(stage);
     signerPreconditions(o, stage.maxUsdCents, { key: keyPath, dir, eventKey: stage.eventKey });
     const tip = signerTip(stage);
-    checkAbandoned(o, keyPath, tip);
+    checkAbandoned(o, keyPath, tip, stage.wallet);
     ownWalletCheck(o, ss, stage);
     const { check } = checkStage(o, ss, stage.pczt, { ...stage, coordinator: false });
     checkExpiry(check.expiry_height, tip);
@@ -736,7 +756,7 @@ export function signStage(opts: { order: string; stage: string; pczt: string; ke
   const me = keyInfo(opts.key);
   signerPreconditions(o, opts.maxUsdCents, opts);
   const tip = signerTip(opts);
-  checkAbandoned(o, opts.key, tip);
+  checkAbandoned(o, opts.key, tip, opts.wallet);
   ownWalletCheck(o, ss, opts);
   const { expect, check } = checkStage(o, ss, opts.pczt, { ...opts });
   say(`${me.party}: order ${o.terms.order_id}`);
