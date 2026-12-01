@@ -384,7 +384,7 @@ export function zip321Uri(payments: { to: string; amount_zat: number; memo?: str
  * Build a PCZT that pays every payment and leaves nothing in the escrow. The fixed payments
  * (marketplace fee) get their exact amount; the first payment (the winner) gets the rest minus
  * the network fee. `zcash-devtool pczt create` (patched to take a ZIP 321 request, see
- * scripts/zcash-devtool-payment-uri.patch) adds a change output for any excess, so try network
+ * patches/zcash-devtool-payment-uri.patch) adds a change output for any excess, so try network
  * fees from the lowest upward: the first one the wallet accepts is the ZIP 317 conventional fee,
  * and change is zero. The signers refuse change, and any fee that is not exactly ZIP 317's.
  */
