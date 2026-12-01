@@ -1,0 +1,13 @@
+diff --git a/components/zcash_protocol/src/consensus.rs b/components/zcash_protocol/src/consensus.rs
+index 9966970..7d773a5 100644
+--- a/components/zcash_protocol/src/consensus.rs
++++ b/components/zcash_protocol/src/consensus.rs
+@@ -546,7 +546,7 @@ impl Parameters for MainNetwork {
+             NetworkUpgrade::Nu6_1 => Some(BlockHeight(3_146_400)),
+             NetworkUpgrade::Nu6_2 => Some(BlockHeight(3_364_600)),
+             NetworkUpgrade::Nu6_3 => Some(BlockHeight(3_428_143)),
+-            NetworkUpgrade::Nu7 => None,
++            NetworkUpgrade::Nu7 => Some(BlockHeight(3_543_405)),
+             #[cfg(zcash_unstable = "nutachyon")]
+             NetworkUpgrade::NuTachyon => None,
+         }

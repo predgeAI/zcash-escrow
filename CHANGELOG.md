@@ -4,6 +4,22 @@
 
 ### Added
 
+- `scripts/build-mainnet-tools.sh`: reproducible build of the mainnet `zcash-devtool` and
+  `zcash-sign` (pinned upstream commits by full hash, patches in `patches/`, `--locked`, separate
+  target dirs, niced, at most half the cores, sha256 in `BUILD-INFO.txt`). Adds the payment-uri
+  patch that the hand-built mainnet `zcash-devtool` of 13 Nov lacked.
+- `scripts/verify-mainnet-tools.sh`: checks the binaries against BUILD-INFO, each source tree
+  against its commit plus `patches/`, the mainnet NU7 height, the lockfiles, `--payment-uri`, and
+  (`--pczt`) that a PCZT built on mainnet carries the NU7 branch.
+- Decision recorded: Predge holds the price-tolerance reserve (up to about 4% of the order
+  value); each signer checks the price independently.
+
+### Changed
+
+- `scripts/zcash-devtool-payment-uri.patch` and `scripts/zcash-sign-nu7.patch` moved to `patches/`.
+
+### Added (PR #5)
+
 - Third review of PR #5: reserve cap from the tranche fixed at funding (PriceLock surplus no
   longer blocks payouts after ZEC rises), `order ack-funding` (each signer checks the funding
   quote against its own price and records it), mainnet signers must use their own view-only

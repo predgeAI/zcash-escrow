@@ -175,8 +175,8 @@ outputs, and the arbiter signs only that transaction. The verdict-hash memo is r
 winner's output.
 
 **Building the transaction.** `zcash-devtool pczt create-max` pays one address, and
-`pczt create` pays one address and sends change back to the wallet. `scripts/zcash-devtool-payment-uri.patch`
-(applied by `build-deps.sh`, about 20 lines) lets `pczt create` take a ZIP 321 payment request
+`pczt create` pays one address and sends change back to the wallet. `patches/zcash-devtool-payment-uri.patch`
+(applied by `build-deps.sh` and `build-mainnet-tools.sh`, about 20 lines) lets `pczt create` take a ZIP 321 payment request
 with several payments instead (`--payment-uri`). The app sets the fee output exactly and the
 winner's output to the rest minus the network fee. It tries fees from 10,000 zat upward until
 the wallet accepts one, which is the ZIP 317 conventional fee, so change is zero.
@@ -293,6 +293,11 @@ steps in its own directory; everything exchanged is a public file.
 - **Key directory:** each signer's key share, event key, nonces and ledger must sit on a local
   disk, never a network share (the nonce rename and the ledger lock rely on local filesystem
   semantics).
+- **Price tolerance and reserve (decided 1 Dec 2026):** Predge holds the reserve (`reserve_address`)
+  and carries the price-tolerance risk, up to about 4% of the order value: it receives any surplus
+  when ZEC rises and pays the recorded `reserve_topup` when ZEC falls, outside the escrow. Each
+  signer checks the price independently: it looks up its own ZEC/USD price and passes it as
+  `--reference-price-usd`; no signer copies Predge's quote.
 - **Refund without the operator:** when the operator is the seller and does not act, the arbiter
   records the client's dispute, decides it, and arbiter + policy co-signer sign the refund.
 - **Mainnet:** the `order` commands run on mainnet with `ZESCROW_NETWORK=main` and
@@ -435,7 +440,7 @@ peer-to-peer messaging, transaction delivery, share backup, and recovery.
 - the buyer is a pre-funded wallet in `.testnet-buyer/` (seed age-encrypted to
   `.testnet-buyer/identity.age`, both git-ignored). About 0.25 TAZ covers all three escrows.
 - `zcash-sign sign` runs from a second build (`scripts/build-deps.sh --testnet`): the same
-  frost-tools commit with `scripts/zcash-sign-nu7.patch`, which moves it to zcash-devtool's
+  frost-tools commit with `patches/zcash-sign-nu7.patch`, which moves it to zcash-devtool's
   librustzcash rev so it knows the testnet NU7 branch id (`0x77190ad9`). The pinned build fails
   on testnet with `UnknownConsensusBranchId`. Only `sign` works in the patched build; orchard
   0.16 has no FROST FVK constructor, so `generate` still uses the pinned build.
@@ -463,12 +468,41 @@ key generation is still a trusted dealer and the signer transport is still a loc
 - the buyer is a pre-funded wallet in `.mainnet-buyer/` (about 0.025 ZEC in the Ironwood pool;
   transparent funds can be moved there with `zcash-devtool wallet shield`);
 - mainnet is already on NU7 (activation height 3,543,405). The pinned librustzcash rev (`eb38d7a`) has no mainnet
-  NU7 height, so transactions built with it get the wrong consensus branch id and are rejected. Build `zcash-devtool`
-  and `zcash-sign` against a librustzcash checkout with `MainNetwork` NU7 set to `BlockHeight(3_543_405)` (upstream
-  `f53a9b46`) and point the app at them with `ZCASH_DEVTOOL=...` and `ZCASH_SIGN_PCZT=...`;
-- the run refuses to start without `CONFIRM_MAINNET=zcash`;
-- the marketplace-fee path needs `scripts/zcash-devtool-payment-uri.patch` applied to that `zcash-devtool` build too
-  (it has not been run on mainnet).
+  NU7 height, so transactions built with it get the wrong consensus branch id and are rejected. Build the mainnet
+  `zcash-devtool` and `zcash-sign` with `scripts/build-mainnet-tools.sh` (below) and point the app at them with
+  `ZCASH_DEVTOOL=...` and `ZCASH_SIGN_PCZT=...`;
+- the run refuses to start without `CONFIRM_MAINNET=zcash`.
+
+### Mainnet tools (`scripts/build-mainnet-tools.sh`)
+
+The script fetches three pinned upstream commits by full hash into `../predge-zcash-escrow-deps/mainnet/`, applies
+the patches in `patches/`, builds with `--locked` in separate target dirs (niced, at most half the cores), copies
+the two binaries to `mainnet/bin/`, writes `mainnet/bin/BUILD-INFO.txt` (commits, patch and binary sha256, rustc)
+and runs `scripts/verify-mainnet-tools.sh`.
+
+| Upstream | Commit | Patches |
+|---|---|---|
+| zcash/librustzcash | `eb38d7a373661179dbc083a2fd58b3a6c9b25818` | `librustzcash-mainnet-nu7-height.patch`: `MainNetwork` NU7 at `BlockHeight(3_543_405)` (one line; upstream has the same height from `f53a9b46`) |
+| zcash/zcash-devtool | `0b3436bb8d235c67cd36b800cb45a7b1b489c415` | `zcash-devtool-payment-uri.patch` (`pczt create --payment-uri`, ZIP 321, used by every stage), `zcash-devtool-mainnet-librustzcash.patch` (`[patch.crates-io]` → `../librustzcash`, Cargo.lock to match) |
+| ZcashFoundation/frost-tools | `53df99c2bd61f7cb60a0d1f634822a76be3799cf` | `zcash-sign-nu7.patch` (zcash-sign on librustzcash `eb38d7a`; only `sign` works), `frost-tools-mainnet-librustzcash.patch` (→ `../librustzcash`, the Cargo.lock it was tested with) |
+
+```bash
+./scripts/build-mainnet-tools.sh            # 10-20 min the first time
+./scripts/verify-mainnet-tools.sh           # any time later; exit code 0 = OK
+./scripts/verify-mainnet-tools.sh --pczt <d>/stage-1.proven.pczt   # a PCZT built on mainnet must say Nu7
+export ZCASH_DEVTOOL=../predge-zcash-escrow-deps/mainnet/bin/zcash-devtool
+export ZCASH_SIGN_PCZT=../predge-zcash-escrow-deps/mainnet/bin/zcash-sign
+```
+
+`verify-mainnet-tools.sh` checks the binaries' sha256 against BUILD-INFO.txt, that each source tree is exactly
+its pinned commit plus `patches/` (rebuilt from git in a scratch dir and compared file by file), the mainnet NU7
+height, that both lockfiles take every librustzcash crate from the patched checkout, that `zcash-devtool` has
+`--payment-uri`, and with `--pczt` that a PCZT built on mainnet carries the NU7 consensus branch. Paths are
+remapped in the binaries, so two builds on the same OS, architecture and rustc can compare hashes; a different
+rustc gives a different hash, which is not an error by itself. Our build: rustc 1.96.1 on macOS.
+
+These replace the binaries built by hand on 13 Nov 2026 (`*-mainnet*` in the deps dir): same commits and the same
+librustzcash change, plus the payment-uri patch the hand build lacked.
 
 ```bash
 cd app && CONFIRM_MAINNET=zcash npm run mainnet      # or: npm run mainnet -- B
