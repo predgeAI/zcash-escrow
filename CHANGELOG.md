@@ -4,6 +4,13 @@
 
 ### Added
 
+- Second review of PR #5: the terms' event keys are bound to the keys that signed the DKG
+  round-1 files (group.json `event_keys`), and every signer checks its own group.json and its own
+  `escrow_verified` before acting; no re-sign after expiry (`stage_abandoned` redoes a payout
+  under the next seq), PCZT expiry checked against the signer's own tip; mainnet terms need the
+  DKG transcript and funding needs both `escrow_verified` in the state machine; signer caps on
+  the reserve output and on `price_tolerance_bps` (200); signers check the escrow against their
+  own view-only wallet; `return_deposit` carries no quote; the ledger update is locked.
 - Security fixes for three-machine milestone orders (review of PR #5): nonces written once (0600,
   0700 dir) and claimed atomically, just-in-time commitments; signer-side reference price
   (mandatory on mainnet), median-of-3 quotes on mainnet, per-stage zat cap; Orchard-only escrow
