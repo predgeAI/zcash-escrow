@@ -188,3 +188,12 @@ test("N2: an expired stage is abandoned and redone under the next seq", () => {
   assert.equal(again.stage_id, "OP-test/2-preview_payout");
   assert.throws(() => applyOrderEvent(s, signOrderEvent(s, { type: "stage_abandoned", stage_id: "OP-test/2-preview_payout", sighash: H, expiry_height: 10 }, "operator", op)), /must be issued by the policy or the arbiter/);
 });
+
+test("H3: mainnet terms need the DKG transcript; funding needs both escrow_verified", () => {
+  const main = { ...terms(), escrow_address: "u1mainnetescrow" };
+  assert.throws(() => newOrder(main), /mainnet terms need the DKG transcript/);
+  const t = { ...main, dkg_transcript: "f".repeat(64) };
+  const s = newOrder(t);
+  const quote = q.quote(4_000_000_000);
+  assert.throws(() => applyOrderEvent(s, signOrderEvent(s, { type: "funded", funded_zat: orderFundingZat(t, quote), quote, paid_at: new Date().toISOString() }, "operator", op)), /both signed escrow_verified/);
+});

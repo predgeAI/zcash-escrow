@@ -186,6 +186,8 @@ export function validateOrderTerms(t: OrderTerms, limits: OrderLimits = {}): voi
   const addrs = [t.seller_address, t.buyer_refund_address, t.reserve_address, t.escrow_address];
   if (addrs.some((a) => !a) || new Set(addrs).size !== addrs.length) throw new Error("seller, refund, reserve and escrow addresses are required and must differ");
   for (const k of ["escrow_ufvk", "group_ak", "operator_pubkey", "arbiter_pubkey", "quote_pubkey"] as const) if (!t[k]) throw new Error(`${k} is required`);
+  // Mainnet escrows come from the DKG only: the terms must carry its transcript.
+  if (t.escrow_address.startsWith("u1") && !t.dkg_transcript) throw new Error("mainnet terms need the DKG transcript (dkg_transcript)");
   const keys = [t.operator_pubkey, t.arbiter_pubkey, ...(t.policy_pubkey !== undefined ? [t.policy_pubkey] : [])];
   if (new Set(keys).size !== keys.length) throw new Error("operator, arbiter and policy must use different keys");
   if (!isInt(t.quote_max_age_s, 1) || !isInt(t.price_tolerance_bps) || !isInt(t.network_fee_budget_zat)) throw new Error("bad quote policy or fee budget");
@@ -252,7 +254,7 @@ export function applyOrderEvent(state: OrderState, se: SignedOrderEvent): OrderS
     case "funded": {
       if (s.status !== "created") illegal("order is already funded");
       // DKG orders: the operator and the arbiter each signed the terms and checked the escrow first.
-      if (t.dkg_transcript && !(["operator", "arbiter"] as Issuer[]).every((i) => s.escrow_verified_by.includes(i)))
+      if ((t.dkg_transcript || networkOf(t.escrow_address) === "main") && !(["operator", "arbiter"] as Issuer[]).every((i) => s.escrow_verified_by.includes(i)))
         illegal("funding before the operator and the arbiter both signed escrow_verified");
       const paid = Date.parse(ev.paid_at);
       if (!Number.isFinite(paid) || paid > Date.parse(e.at) + 60_000) illegal("funding paid_at is missing or after the event");
