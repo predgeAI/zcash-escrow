@@ -8,6 +8,8 @@
 #   scripts/op-three-parties.sh C   the client pays 10,000 zat too much: the deposit is not recorded as
 #                                   funding; the policy co-signer rejects it and arbiter + policy
 #                                   return all of it to the client (stage return_deposit)
+#   scripts/op-three-parties.sh D   as A, paid out at a price 10% above funding; the first preview payout
+#                                   expires unsigned, is abandoned (stage_abandoned) and redone as stage 2
 #   scripts/op-three-parties.sh B   preview 25% (operator + policy), then the operator (the seller)
 #                                   goes silent: the arbiter records the client's dispute, decides a
 #                                   refund, and arbiter + policy sign the refund of the unpaid 75%
@@ -15,7 +17,7 @@
 # Needs: ZESCROW_NETWORK=test, the funded testnet buyer wallet (.testnet-buyer, plays the client),
 # the seller and reserve testnet wallets in .state-testnet (their addresses go into the order config).
 set -euo pipefail
-KIND=${1:?A, B or C}
+KIND=${1:?A, B, C or D}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 export ZESCROW_NETWORK=test
 ZF=$ROOT/crates/zescrow-frost/target/release/zescrow-frost
@@ -23,6 +25,8 @@ DT=${ZCASH_DEVTOOL:-$ROOT/../predge-zcash-escrow-deps/zcash-devtool/target/relea
 ORDER=${ORDER_ID:-OP3$KIND-$(date +%s)}
 RUN=${RUN_DIR:-$ROOT/.state-testnet/op3/$ORDER}
 PRICE=${PRICE_USD:-4000}
+# Path D pays out at a price 10% above the funding price (ZEC rose; the surplus goes to the reserve).
+PAYPRICE=${PAYPRICE_USD:-$([ "$KIND" = D ] && echo 4400 || echo "$PRICE")}
 OP=$RUN/operator; PO=$RUN/policy; AR=$RUN/arbiter; OD=$PO/order
 mkdir -p "$OP" "$PO" "$AR"
 
@@ -31,8 +35,9 @@ send() { local to=$1; shift; cp "$@" "$to/"; echo "  [chat] -> $(basename "$to")
 step() { echo; echo "== $*"; }
 # Each signer looks up its own ZEC/USD price; here they differ from Predge's quote by a few tenths of a percent.
 ref() { awk -v p="$PRICE" -v f="$1" 'BEGIN { printf "%.2f", p * f }'; }
-OPPRICE=$(ref 1.003); ARPRICE=$(ref 0.997)
-refof() { case $1 in operator) echo "$OPPRICE";; arbiter) echo "$ARPRICE";; *) echo "$PRICE";; esac; }
+refpay() { awk -v p="$PAYPRICE" -v f="$1" 'BEGIN { printf "%.2f", p * f }'; }
+OPPRICE=$(refpay 1.003); ARPRICE=$(refpay 0.997)
+refof() { case $1 in operator) echo "$OPPRICE";; arbiter) echo "$ARPRICE";; *) echo "$PAYPRICE";; esac; }
 # Each signer's own view-only wallet of the escrow (chain tip from lightwalletd, on-chain checks).
 viewof() { case $1 in operator) echo "$OP/view";; arbiter) echo "$AR/view";; *) echo "$OD/wallet";; esac; }
 addr() { "$DT" wallet -w "$1" list-addresses --receiver orchard | grep -o 'Receiver(orchard): [^ ]*' | head -1 | awk '{print $2}'; }
@@ -41,7 +46,7 @@ addr() { "$DT" wallet -w "$1" list-addresses --receiver orchard | grep -o 'Recei
 payout() {
   local kind=$1 who=$2 wd=$3
   step "stage $kind: policy issues and builds; $who checks and commits just in time; policy packages and signs; $who signs"
-  z order stage --dir "$OD" --key "$PO/policy-ed25519.pem" --stage "$kind" --quote-key "$PO/quote-ed25519.pem" --price-usd "$PRICE"
+  z order stage --dir "$OD" --key "$PO/policy-ed25519.pem" --stage "$kind" --quote-key "$PO/quote-ed25519.pem" --price-usd "$PAYPRICE"
   local sf; sf=$(ls -t "$OD"/stage-*-"$kind".json | head -1)
   local n; n=$(jq -r .instruction.seq "$sf")
   z order build --dir "$OD" --stage "$sf"
@@ -53,7 +58,7 @@ payout() {
   z order show --order "$wd/order.json" --group "$wd/group.json" --wallet "$(viewof "$who")" >/dev/null
   z order commit "${wargs[@]}"
   send "$PO" "$wd"/$who-s$n-*.commit.json
-  local pargs=(--key "$PO/policy.key.json" --dir "$PO" --order "$OD/order.json" --stage "$sf" --pczt "$pczt" --event-key "$PO/policy-ed25519.pem" --wallet "$OD/wallet" --reference-price-usd "$PRICE")
+  local pargs=(--key "$PO/policy.key.json" --dir "$PO" --order "$OD/order.json" --stage "$sf" --pczt "$pczt" --event-key "$PO/policy-ed25519.pem" --wallet "$OD/wallet" --reference-price-usd "$PAYPRICE")
   z order commit "${pargs[@]}"
   z order package --dir "$OD" --stage "$sf" --pczt "$pczt" --commits "$PO"/$who-s$n-*.commit.json "$PO"/policy-s$n-*.commit.json
   z order sign "${pargs[@]}" --packages "$OD/package-$n-0.json" --coordinator
@@ -165,9 +170,17 @@ z order event --order "$OP/order.json" --group "$OP/group.json" --key "$OP/opera
 send "$PO" "$OP"/event-*-preview_delivered.json
 z order add --dir "$OD" --events "$PO"/event-*-preview_delivered.json
 fi
+if [ "$KIND" = D ]; then
+  step "rehearsal: the first preview payout is built but never signed; it expires, is abandoned and redone as the next stage"
+  z order stage --dir "$OD" --key "$PO/policy-ed25519.pem" --stage preview_payout --quote-key "$PO/quote-ed25519.pem" --price-usd "$PAYPRICE"
+  z order build --dir "$OD" --stage "$OD/stage-1-preview_payout.json"
+  until z order abandon-stage --dir "$OD" --key "$PO/policy-ed25519.pem" --stage "$OD/stage-1-preview_payout.json" --pczt "$OD/stage-1.proven.pczt" 2>&1 | tail -1 | tee /dev/stderr | grep -q "abandoned"; do sleep 120; done
+  send "$OP" "$OD/order.json"; send "$AR" "$OD/order.json"
+  z order show --order "$OP/order.json" --group "$OP/group.json" --wallet "$OP/view" | grep -E "event|stage|on chain"
+fi
 [ "${FROM:-}" = dispute ] || payout preview_payout operator "$OP"
 
-if [ "$KIND" = A ]; then
+if [ "$KIND" = A ] || [ "$KIND" = D ]; then
   step "operator: client accepted (signed on the operator's machine)"
   z order event --order "$OP/order.json" --group "$OP/group.json" --key "$OP/operator-ed25519.pem" --as operator --type accepted \
     --evidence-text "client confirms in writing that the final work for $ORDER matches the spec (testnet run)" --note "client confirmed in writing"
@@ -186,7 +199,7 @@ else
   send "$PO" "$AR"/event-*-dispute_resolved.json
   z order add --dir "$OD" --events "$PO"/event-*-dispute_resolved.json
   echo "  try: policy issues the acceptance payout to the seller anyway"
-  z order stage --dir "$OD" --key "$PO/policy-ed25519.pem" --stage acceptance_payout --quote-key "$PO/quote-ed25519.pem" --price-usd "$PRICE" 2>&1 | tail -1 || true
+  z order stage --dir "$OD" --key "$PO/policy-ed25519.pem" --stage acceptance_payout --quote-key "$PO/quote-ed25519.pem" --price-usd "$PAYPRICE" 2>&1 | tail -1 || true
   payout refund arbiter "$AR"
 fi
 
