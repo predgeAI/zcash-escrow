@@ -288,7 +288,15 @@ export function abandonStage(dir: string, keyPath: string, issuer: Issuer, stage
   const o = loadOrderFile(file);
   const ss = readJson<SignedOrderStage>(stagePath);
   const st = orderFileState(o, maxUsdCents);
-  const c = checkPayout(pczt, { to: ss.instruction.payments[0].to, min: 0 });
+  // The PCZT must be this stage's transaction: check it against the full instruction (all
+  // payments, memo, change), then read its sighash and expiry height from that check.
+  const ins = ss.instruction;
+  const [main, ...rest] = ins.payments;
+  const c = checkPayout(pczt, {
+    to: main.to, min: main.zat, max: main.zat, memo: ins.memo,
+    exact: rest.length ? rest.map((p) => ({ to: p.to, zat: p.zat })) : undefined,
+    change: ins.change ? { ufvk: o.terms.escrow_ufvk, exact: ins.change.zat } : undefined,
+  }, o.terms.group_ak);
   const tip = balance(join(dir, "wallet")).tip;
   if (!c.expiry_height || tip <= c.expiry_height) throw new Error(`the transaction can still be mined until height ${c.expiry_height} (tip ${tip}): wait`);
   checkOnChain(o, st, join(dir, "wallet"));
