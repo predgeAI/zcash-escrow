@@ -384,14 +384,14 @@ export function addEvents(dir: string, files: string[], maxUsdCents: number) {
 }
 
 /** Plan the next stage on this party's own copy and sign the instruction; writes stage-<seq>-<kind>.json. */
-export function signStageFile(orderPath: string, keyPath: string, issuer: Issuer, stage: OrderStageKind, quote: SignedQuote, outDir: string, maxUsdCents: number): string {
+export function signStageFile(orderPath: string, keyPath: string, issuer: Issuer, stage: OrderStageKind, quote: SignedQuote | undefined, outDir: string, maxUsdCents: number): string {
   const o = loadOrderFile(orderPath);
   const st = orderFileState(o, maxUsdCents);
   const ss = signOrderStage(planOrderStage(st, { stage, quote, issuer }), eventKey(keyPath));
   const ins = ss.instruction;
   const out = join(outDir, `stage-${ins.seq}-${stage}.json`);
   writeJson(out, ss);
-  say(`order ${o.terms.order_id}: stage ${ins.stage_id} issued by the ${issuer}, $${(ins.fiat_usd_cents / 100).toFixed(2)} at $${(quote.quote.price_micros / 1e6).toFixed(2)}/ZEC`);
+  say(`order ${o.terms.order_id}: stage ${ins.stage_id} issued by the ${issuer}, ${quote ? `$${(ins.fiat_usd_cents / 100).toFixed(2)} at $${(quote.quote.price_micros / 1e6).toFixed(2)}/ZEC` : "no quote (returns what the escrow holds)"}`);
   say(`  pays ${ins.payments.map((p) => `${p.party} ${p.zat}`).join(", ")} zat; network fee ${ins.network_fee_zat}; change ${ins.change?.zat ?? 0}; memo "${ins.memo}"`);
   return out;
 }
@@ -424,6 +424,19 @@ export function checkExpiry(expiry: number | undefined, tip: number) {
   if (expiry > tip + MAX_EXPIRY_AHEAD) throw new Error(`the PCZT expires at ${expiry}, more than ${MAX_EXPIRY_AHEAD} blocks above your tip ${tip}: refusing`);
 }
 
+/**
+ * With its own view-only wallet, a signer checks every recorded transaction and that the escrow
+ * holds what the order state says (for a rejected deposit: the escrow_zat that deposit_rejected
+ * claims) before it commits or signs. return_deposit cannot be signed without that wallet.
+ */
+function ownWalletCheck(o: OrderFile, ss: SignedOrderStage, c: SignerChain) {
+  if (!c.wallet) {
+    if (ss.instruction.stage === "return_deposit") throw new Error("return_deposit: give --wallet <your view-only wallet of the escrow> to check what the escrow really holds");
+    return;
+  }
+  checkOnChain(o, orderFileState(o), c.wallet);
+}
+
 /** Every stage_abandoned in the log names a transaction this signer's tip shows as expired. */
 function checkAbandoned(o: OrderFile, keyPath: string, tip: number) {
   const ledger = readLedger(keyPath);
@@ -446,7 +459,7 @@ export interface SignerPriceCheck {
 
 export function checkStage(o: OrderFile, ss: SignedOrderStage, pczt: string, opts: { maxUsdCents: number; signed?: string[]; coordinator: boolean } & SignerPriceCheck): { expect: Expect; check: PayoutCheck } {
   const st = orderFileState(o, opts.maxUsdCents);
-  checkQuoteSources(ss.instruction.quote);
+  if (ss.instruction.quote) checkQuoteSources(ss.instruction.quote);
   checkStageAmounts(o, ss, opts);
   const issued = new Date(ss.instruction.issued_at);
   const age = (Date.now() - issued.getTime()) / 1000;
@@ -533,6 +546,7 @@ export function commitPool(keyPath: string, dir: string, count: number, stage?: 
     signerPreconditions(o, stage.maxUsdCents, { key: keyPath, dir, eventKey: stage.eventKey });
     const tip = signerTip(stage);
     checkAbandoned(o, keyPath, tip);
+    ownWalletCheck(o, ss, stage);
     const { check } = checkStage(o, ss, stage.pczt, { ...stage, coordinator: false });
     checkExpiry(check.expiry_height, tip);
     say(`${party}: order ${o.terms.order_id}`);
@@ -644,6 +658,7 @@ export function signStage(opts: { order: string; stage: string; pczt: string; ke
   signerPreconditions(o, opts.maxUsdCents, opts);
   const tip = signerTip(opts);
   checkAbandoned(o, opts.key, tip);
+  ownWalletCheck(o, ss, opts);
   const { expect, check } = checkStage(o, ss, opts.pczt, { ...opts });
   say(`${me.party}: order ${o.terms.order_id}`);
   describe(o, ss, check);
@@ -945,7 +960,7 @@ export async function orderCli(argv: string[]) {
     case "stage": {
       const dir = one("dir");
       return void signStageFile(one("order", join(dir, "order.json")), one("key"), (f.as?.[0] ?? "policy") as Issuer, one("stage") as OrderStageKind,
-        quote(), dir, max);
+        one("stage") === "return_deposit" ? undefined : quote(), dir, max);
     }
     case "build":
       return void (await buildStage(one("dir"), one("stage"), max, allow));

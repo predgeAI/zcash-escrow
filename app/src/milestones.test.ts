@@ -161,7 +161,9 @@ test("M5: a rejected deposit goes back whole to the client with return_deposit, 
   s = applyOrderEvent(s, signOrderEvent(s, { type: "deposit_rejected", reason: "over", escrow_zat: 5_040_000, notes: 1 }, "policy", pol));
   assert.throws(() => applyOrderEvent(s, signOrderEvent(s, { type: "preview_delivered", evidence_sha256: H, note: "p" }, "operator", op)), /refunded|deposit|before/);
   assert.throws(() => planOrderStage(s, { stage: "preview_payout", quote: q.quote(4_000_000_000) }), /only return_deposit/);
-  const r = signOrderStage(planOrderStage(s, { stage: "return_deposit", quote: q.quote(4_000_000_000), issuer: "policy" }), pol);
+  assert.throws(() => planOrderStage(s, { stage: "return_deposit", quote: q.quote(4_000_000_000), issuer: "policy" }), /takes no quote/);
+  const r = signOrderStage(planOrderStage(s, { stage: "return_deposit", issuer: "policy" }), pol);
+  assert.equal(r.instruction.quote, null);
   assert.deepEqual(r.instruction.payments.map((p) => [p.party, p.zat]), [["buyer", 5_030_000]]);
   assert.equal(checkOrderStage(s, r).to, "u-buyer");
   const done = applyOrderStage(s, r);
@@ -169,7 +171,7 @@ test("M5: a rejected deposit goes back whole to the client with return_deposit, 
   // Two notes: one more action, a higher fee.
   let s2 = newOrder(t);
   s2 = applyOrderEvent(s2, signOrderEvent(s2, { type: "deposit_rejected", reason: "2 notes", escrow_zat: 100_000, notes: 3 }, "arbiter", arb));
-  assert.equal(planOrderStage(s2, { stage: "return_deposit", quote: q.quote(4_000_000_000), issuer: "arbiter" }).network_fee_zat, 15_000);
+  assert.equal(planOrderStage(s2, { stage: "return_deposit", issuer: "arbiter" }).network_fee_zat, 15_000);
   // Not after funding.
   assert.throws(() => applyOrderEvent(funded(), signOrderEvent(funded(), { type: "deposit_rejected", reason: "x", escrow_zat: 1, notes: 1 }, "arbiter", arb)), /instead of funding/);
 });

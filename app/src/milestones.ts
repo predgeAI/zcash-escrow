@@ -358,7 +358,8 @@ export interface OrderStageInstruction {
   transition: { event: string; shares: Milestone[]; from: Partial<Record<Milestone, MilestoneState>>; to: MilestoneState };
   state_sha256: string;
   fiat_usd_cents: number;
-  quote: SignedQuote;
+  /** Null for return_deposit, which pays back what is in the escrow whatever the price. */
+  quote: SignedQuote | null;
   due_zat: number;
   tranche_zat: number;
   recipient: { party: "seller" | "buyer"; address: string; source: "order terms" };
@@ -385,7 +386,7 @@ export function orderStateHash(s: OrderState): string {
 
 export interface OrderStageRequest {
   stage: OrderStageKind;
-  quote: SignedQuote;
+  quote?: SignedQuote;
   issuer?: Issuer;
   issuer_pubkey?: string;
   at?: Date;
@@ -415,6 +416,7 @@ export function planOrderStage(s: OrderState, req: OrderStageRequest): OrderStag
     party = "seller";
   } else return illegal(`unknown stage ${req.stage as string}`);
   const address = party === "seller" ? t.seller_address : t.buyer_refund_address;
+  if (!req.quote) return illegal(`${req.stage} needs a quote`);
   quoteOk(req.quote, t, at);
 
   const fiat = shares.reduce((a, m) => a + s.fiat_cents[m], 0);
@@ -469,7 +471,7 @@ export function planOrderStage(s: OrderState, req: OrderStageRequest): OrderStag
 function planReturnDeposit(s: OrderState, req: OrderStageRequest, at: Date): OrderStageInstruction {
   const t = s.terms;
   if (!s.deposit_rejected) illegal("return_deposit needs a deposit_rejected event");
-  quoteOk(req.quote, t, at);
+  if (req.quote) illegal("return_deposit takes no quote: it returns what is in the escrow");
   // One action per spent note, at least two (the payment and zcash-devtool's empty change output).
   const fee = zip317Fee(Math.max(s.deposit_rejected!.notes, 2));
   const pay = s.escrow_zat - fee;
@@ -479,7 +481,7 @@ function planReturnDeposit(s: OrderState, req: OrderStageRequest, at: Date): Ord
     schema: STAGE_SCHEMA, kind: "stage", order_schema: ORDER_SCHEMA, deal_id: t.order_id, terms_sha256: s.terms_sha256,
     escrow_address: t.escrow_address, group_ak: t.group_ak, stage_id: `${t.order_id}/${seq}-return_deposit`, seq, stage: "return_deposit",
     transition: { event: TRANSITION.return_deposit, shares: [...MILESTONES], from: { ...s.shares }, to: "refunded" },
-    state_sha256: orderStateHash(s), fiat_usd_cents: 0, quote: req.quote, due_zat: pay, tranche_zat: s.escrow_zat,
+    state_sha256: orderStateHash(s), fiat_usd_cents: 0, quote: null, due_zat: pay, tranche_zat: s.escrow_zat,
     recipient: { party: "buyer", address: t.buyer_refund_address, source: "order terms" },
     payments: [{ to: t.buyer_refund_address, party: "buyer", zat: pay, purpose: "obligation" }],
     reserve_topup: null, escrow_before_zat: s.escrow_zat, network_fee_zat: fee, change: null,
@@ -518,8 +520,9 @@ export function checkOrderStage(s: OrderState, ss: SignedOrderStage, opts: { now
   const signed = new Set(opts.signed ?? []);
   if (s.executed.includes(ins.stage_id) || signed.has(ins.stage_id)) illegal(`stage ${ins.stage_id} already executed: replay refused`);
   if (ins.seq !== s.next_stage_seq) illegal(`stage seq ${ins.seq} is not the next stage (${s.next_stage_seq})`);
-  quoteOk(ins.quote, t, opts.now ?? new Date(), opts.reference_price_micros);
-  const plan = planOrderStage(s, { stage: ins.stage, quote: ins.quote, issuer: ins.issuer, issuer_pubkey: ins.issuer_pubkey, at: new Date(ins.issued_at) });
+  if (ins.quote) quoteOk(ins.quote, t, opts.now ?? new Date(), opts.reference_price_micros);
+  else if (ins.stage !== "return_deposit") illegal("instruction has no quote");
+  const plan = planOrderStage(s, { stage: ins.stage, quote: ins.quote ?? undefined, issuer: ins.issuer, issuer_pubkey: ins.issuer_pubkey, at: new Date(ins.issued_at) });
   if (canonical(plan) !== canonical(ins)) illegal("instruction does not match the stage the order state allows");
   const [main, ...rest] = ins.payments;
   return {
