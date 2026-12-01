@@ -4,6 +4,58 @@
 
 ### Added
 
+- Third review of PR #5: reserve cap from the tranche fixed at funding (PriceLock surplus no
+  longer blocks payouts after ZEC rises), `order ack-funding` (each signer checks the funding
+  quote against its own price and records it), mainnet signers must use their own view-only
+  wallet (`--chain-tip` testnet only), an abandoned stage must show as unmined in the signer's
+  wallet, `abandon-stage` checks the PCZT against the full instruction, ledger lock records pid
+  and host and breaks only a dead same-host lock. Testnet path D rehearses abandonment at +10%.
+- Second review of PR #5: the terms' event keys are bound to the keys that signed the DKG
+  round-1 files (group.json `event_keys`), and every signer checks its own group.json and its own
+  `escrow_verified` before acting; no re-sign after expiry (`stage_abandoned` redoes a payout
+  under the next seq), PCZT expiry checked against the signer's own tip; mainnet terms need the
+  DKG transcript and funding needs both `escrow_verified` in the state machine; signer caps on
+  the reserve output and on `price_tolerance_bps` (200); signers check the escrow against their
+  own view-only wallet; `return_deposit` carries no quote; the ledger update is locked.
+- Security fixes for three-machine milestone orders (review of PR #5): nonces written once (0600,
+  0700 dir) and claimed atomically, just-in-time commitments; signer-side reference price
+  (mandatory on mainnet), median-of-3 quotes on mainnet, per-stage zat cap; Orchard-only escrow
+  check on a given network; DKG round-1 files signed with event keys; `escrow_verified` by the
+  operator and the arbiter before funding; events bound to the terms hash and network; no
+  dispute or refund of payable milestones after acceptance; ledger pinning one sighash per
+  stage; funding from one exact deposit note, `deposit_rejected` + `return_deposit` otherwise;
+  `--allow-mainnet` / `--network` on signing; `order show --wallet` checks recorded txs on chain.
+- Milestone orders on three machines (`zescrow order ...`, `app/src/order-files.ts`,
+  `scripts/op-three-parties.sh`). Each party (operator, policy co-signer, arbiter) runs only its
+  own steps in its own directory and exchanges public files: DKG files, events, stage
+  instructions, PCZTs, commitments, signing packages and signature shares. The operator signs
+  its own events with its own Ed25519 key (`order event-key`, `order event`) and co-signs payouts
+  it re-derived and re-checked itself (`order commit`, `order sign`). Orders are created from an
+  agreed config: seller, client refund and reserve addresses come from it, not from test
+  wallets. Commands that touch mainnet need `--allow-mainnet`.
+- `zescrow-frost dkg-start / dkg-round2 / dkg-finish`: ZF FROST DKG over files. Round-2 packages
+  are age-encrypted to each addressee's X25519 key; all parties compare a transcript hash.
+- `zescrow-frost escrow-check`: the escrow UFVK carries the group key and the escrow address is
+  one of its addresses, checked before funding.
+- Milestone orders: `$200` default cap in `validateOrderTerms` (`--max-order-usd`); optional
+  `policy_pubkey` in the terms (the policy co-signer may record `funded` and issue stages); the
+  arbiter may record `dispute_opened`, so a refund runs with arbiter + policy when the operator is
+  the seller.
+
+- CrowdStore mode (`docs/crowdstore-mode.md`, `app/src/crowdstore.ts`, `app/src/crowdstore-run.ts`,
+  testnet paths `CSA` / `CSB`). All three FROST shares belong to the marketplace: PSP (proposes
+  stages), rules engine (re-derives every stage from the signed log and co-signs only that) and an
+  offline recovery key. There is no outside co-signer or arbiter. PriceLock is a real conversion: a
+  `convert_to_fiat` stage may pay only the exchange deposit address in the terms. The PSP signs
+  the conversion record, and a payout or refund pays exactly the ZEC the exchange returns for the
+  shares' fiat value, within a tolerance of a signed quote. There is no reserve. Disputes are
+  decided by `decideDispute` (`crowdstore-rules/1`) over the delivery proof and a reputation
+  snapshot signed by the reputation key, with outcomes release, refund or hold. A rules-key
+  decision that differs from the rules is refused. An optional auditor with no key share replays
+  the log, checks the txids against the escrow's viewing key and signs a receipt (`auditOrder`).
+  The docs state what this does not give the buyer: CrowdStore can still move the escrow on its
+  own, and funds at the exchange are not constrained.
+
 - Marketplace mode (`docs/marketplace-mode.md`). A deal with fiat-denominated terms (USD cents,
   split 9500/400/100 bps by default) is paid out in stages from one 2-of-3 FROST escrow held by
   the marketplace operator, a policy co-signer and an independent arbiter. Each stage spends the

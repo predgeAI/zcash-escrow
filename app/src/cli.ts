@@ -9,6 +9,8 @@ import {
 import { verdictPayments, verifyCanonical, verifyVerdict, type SignedVerdict } from "./verdict.ts";
 import { marketplaceScenario } from "./marketplace.ts";
 import { orderPayScenario } from "./orderpay.ts";
+import { ORDER_USAGE, orderCli } from "./order-files.ts";
+import { crowdstoreScenario } from "./crowdstore-run.ts";
 import type { SignedStage } from "./deal.ts";
 import { MAINNET, NETWORK, TESTNET, say } from "./tools.ts";
 
@@ -112,13 +114,21 @@ export async function testnet(paths: string[]) {
       await marketplaceScenario({ fixtures: process.env.ZESCROW_FIXTURES, resume: process.env.ZESCROW_RESUME });
     } else if (path === "OPA" || path === "OPB") {
       // Milestone order (25% on preview, 75% on acceptance) paid to a seller address from the
-      // environment; A is the normal path, B a dispute refunded to the client. Testnet only.
-      if (MAINNET) throw new Error("path OP runs on testnet only");
+      // environment; A is the normal path, B a dispute refunded to the client. This is the
+      // single-machine test (Predge plays every role); real orders use `zescrow order ...`.
+      if (MAINNET) throw new Error("this single-machine OP test runs on testnet only; real mainnet orders use `order` (see `zescrow order`)");
       const seller = process.env.ORDERPAY_SELLER;
       if (!seller) throw new Error("set ORDERPAY_SELLER to the seller's testnet address");
       await orderPayScenario(path === "OPA" ? "A" : "B", {
         seller, priceMicros: Number(process.env.ORDERPAY_PRICE_MICROS ?? 4_000_000_000),
         amountCents: Number(process.env.ORDERPAY_USD_CENTS ?? 20_000), resume: process.env.ZESCROW_RESUME,
+      });
+    } else if (path === "CSA" || path === "CSB") {
+      // CrowdStore mode: all key shares CrowdStore's, PriceLock via a (simulated) exchange, disputes
+      // decided by rules over reputation. A is the normal path, B a rules-decided refund. Testnet only.
+      if (MAINNET) throw new Error("path CS runs on testnet only");
+      await crowdstoreScenario(path === "CSA" ? "A" : "B", {
+        amountCents: Number(process.env.CROWDSTORE_USD_CENTS ?? 2_000), resume: process.env.ZESCROW_RESUME,
       });
     } else if (path === "C") {
       const data = Buffer.from("weather-dataset.csv " + run);
@@ -172,11 +182,14 @@ async function main() {
       console.log(ok ? `valid verdict (${sv.verdict.schema}): ${sv.verdict.decision} for ${sv.verdict.job_id}, pay ${pays}` : "INVALID verdict");
       process.exit(ok ? 0 : 1);
     }
+    case "order":
+      return orderCli(args);
     case "status":
       for (const j of listJobs()) console.log(`${j.id}\t${j.state}\t${j.escrow_address.slice(0, 24)}…\t${j.payout_txid ?? ""}`);
       return;
     default:
-      console.log("usage: zescrow demo | testnet [B A C AF M OPA OPB] | release <job> | enforce <job> | setup | status | verify <verdict.json> [arbiter_pubkey_hex]");
+      console.log("usage: zescrow demo | testnet [B A C AF M OPA OPB CSA CSB] | release <job> | enforce <job> | setup | status | verify <verdict.json> [arbiter_pubkey_hex] | order ...");
+      console.log(ORDER_USAGE);
   }
 }
 

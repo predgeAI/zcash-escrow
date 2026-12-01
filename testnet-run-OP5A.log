@@ -1,0 +1,256 @@
+
+== OP5A-083409: event keys (each party on its own machine; only the public keys travel)
+  operator 4638328dae73bff854d08c43b944603846082765c4e51ec0ab3d6a96e4ea4a26, arbiter 2f4d335fe870e3e50b5578c7462d8a40c9e597be6901f321754eb22bc484fc1c
+
+== DKG: every party creates its own share; round-2 files are encrypted to their addressee
+operator: DKG started for order OP5A-083409; send /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/operator/operator.dkg1.json to the other two parties
+policy: DKG started for order OP5A-083409; send /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/policy/policy.dkg1.json to the other two parties
+arbiter: DKG started for order OP5A-083409; send /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/arbiter/arbiter.dkg1.json to the other two parties
+  [chat] -> operator: policy.dkg1.json arbiter.dkg1.json 
+  [chat] -> policy: operator.dkg1.json arbiter.dkg1.json 
+  [chat] -> arbiter: operator.dkg1.json policy.dkg1.json 
+operator: wrote /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/operator/out/operator-to-arbiter.dkg2.json (encrypted to arbiter)
+operator: wrote /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/operator/out/operator-to-policy.dkg2.json (encrypted to policy)
+policy: wrote /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/policy/out/policy-to-arbiter.dkg2.json (encrypted to arbiter)
+policy: wrote /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/policy/out/policy-to-operator.dkg2.json (encrypted to operator)
+arbiter: wrote /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/arbiter/out/arbiter-to-operator.dkg2.json (encrypted to operator)
+arbiter: wrote /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/arbiter/out/arbiter-to-policy.dkg2.json (encrypted to policy)
+  [chat] -> operator: policy-to-operator.dkg2.json arbiter-to-operator.dkg2.json 
+  [chat] -> policy: operator-to-policy.dkg2.json arbiter-to-policy.dkg2.json 
+  [chat] -> arbiter: operator-to-arbiter.dkg2.json policy-to-arbiter.dkg2.json 
+{"group":"/Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/operator/group.json","group_ak":"5f5b44ee7d3babb46a5a91ea55f8afdaf55b280c654035307e50a33c9a11be08","key":"/Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/operator/operator.key.json","order":"OP5A-083409","party":"operator","transcript":"6a78cf5eae69254af76fe830d07c855456fb573551c8695ae40c4b7ff5af788c"}
+{"group":"/Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/policy/group.json","group_ak":"5f5b44ee7d3babb46a5a91ea55f8afdaf55b280c654035307e50a33c9a11be08","key":"/Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/policy/policy.key.json","order":"OP5A-083409","party":"policy","transcript":"6a78cf5eae69254af76fe830d07c855456fb573551c8695ae40c4b7ff5af788c"}
+{"group":"/Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/arbiter/group.json","group_ak":"5f5b44ee7d3babb46a5a91ea55f8afdaf55b280c654035307e50a33c9a11be08","key":"/Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/arbiter/arbiter.key.json","order":"OP5A-083409","party":"arbiter","transcript":"6a78cf5eae69254af76fe830d07c855456fb573551c8695ae40c4b7ff5af788c"}
+  all three parties report the same group key and transcript
+
+== policy: create the order from the agreed config (addresses from the config, not from Predge's wallets)
+order OP5A-083409: $200.00, terms sha256 c9a4dc585b2dbce003b2fe7f107f12b261c474c07c4be9f704a24a4e5acedadd
+  escrow utest1xh0vkxchyde43qk54pw676n0gewmlzua04at90lmerwlyfdxlf84jmt67dyywhaedra08x2dchq5hu785gqaem8hpnr05x9jzszefxvs
+  group key 5f5b44ee7d3babb46a5a91ea55f8afdaf55b280c654035307e50a33c9a11be08 (escrow-check passed: UFVK and address belong to it)
+  send order.json (or terms.json) to the operator and the arbiter
+  [chat] -> operator: order.json 
+  [chat] -> arbiter: order.json 
+order OP5A-083409 (test): $200.00, status created, milestones {"preview":"locked","acceptance":"locked"}
+  terms sha256 c9a4dc585b2dbce003b2fe7f107f12b261c474c07c4be9f704a24a4e5acedadd
+  split 25% preview / 75% acceptance; cap checked: $200.00
+  price tolerance 100 bps (signers accept at most 200); quote max age 1800 s; network fee budget 30000 zat
+  seller utest197jhccyr9h55qx8603krk2ju9zvgnjstuj2uy0x9fsrm9jntdmxrdccl9syffa93d9csf7wew6czml70mryudvetjttza7vuusqckzuz
+  client refund utest1zp4373naexyut5gppxx4cyw09mh8876qhq6cyn0rnemy85s68rddcqrnht7lyvlyxz7gc9vk8cvp0zl4gh0g9su80swr8yfepgcr9j90
+  reserve utest103cv9dfmfqhkv8ptjlwmmyh84prafu3ktam8uva43sqckszt8jmdcafctrlx634sxaa2ucc5790t7q997juc2zje3ynxv6p7hqwvurq7
+  escrow utest1xh0vkxchyde43qk54pw676n0gewmlzua04at90lmerwlyfdxlf84jmt67dyywhaedra08x2dchq5hu785gqaem8hpnr05x9jzszefxvs
+  group key 5f5b44ee7d3babb46a5a91ea55f8afdaf55b280c654035307e50a33c9a11be08
+  event keys: operator 4638328dae73bff854d08c43b944603846082765c4e51ec0ab3d6a96e4ea4a26, arbiter 2f4d335fe870e3e50b5578c7462d8a40c9e597be6901f321754eb22bc484fc1c, policy a4103c97d16f5f55459fad50fcfa121973a280884a2355019d61ce6705c6ef13; quote key d544121299ace7b29864763f98a69e60dd0bc80e5fd6aa36fc2a36bc20b3c13c
+  escrow OK (Test): UFVK belongs to group key 5f5b44ee7d3babb46a5a91ea55f8afdaf55b280c654035307e50a33c9a11be08, address belongs to that UFVK
+[2m2026-12-01T00:03:35.751245Z[0m [32m INFO[0m [2mzcash_devtool::remote[0m[2m:[0m Connecting to testnet.zec.rocks:443
+[2m2026-12-01T00:03:36.455253Z[0m [32m INFO[0m [2mzcash_devtool::remote[0m[2m:[0m Connecting to testnet.zec.rocks:443
+escrow OK (Test): UFVK belongs to group key 5f5b44ee7d3babb46a5a91ea55f8afdaf55b280c654035307e50a33c9a11be08, address belongs to that UFVK
+order OP5A-083409: escrow_verified signed by the operator (terms sha256 c9a4dc585b2dbce003b2fe7f107f12b261c474c07c4be9f704a24a4e5acedadd); send /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/operator/event-1-escrow_verified-operator.json
+  [chat] -> policy: event-1-escrow_verified-operator.json 
+  added event 1 escrow_verified by the operator
+  [chat] -> arbiter: order.json 
+escrow OK (Test): UFVK belongs to group key 5f5b44ee7d3babb46a5a91ea55f8afdaf55b280c654035307e50a33c9a11be08, address belongs to that UFVK
+order OP5A-083409: escrow_verified signed by the arbiter (terms sha256 c9a4dc585b2dbce003b2fe7f107f12b261c474c07c4be9f704a24a4e5acedadd); send /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/arbiter/event-2-escrow_verified-arbiter.json
+  [chat] -> policy: event-2-escrow_verified-arbiter.json 
+  added event 2 escrow_verified by the arbiter
+escrow OK (Test): UFVK belongs to group key 5f5b44ee7d3babb46a5a91ea55f8afdaf55b280c654035307e50a33c9a11be08, address belongs to that UFVK
+order OP5A-083409: escrow_verified signed by the policy (terms sha256 c9a4dc585b2dbce003b2fe7f107f12b261c474c07c4be9f704a24a4e5acedadd); send /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/policy/event-3-escrow_verified-policy.json
+  added event 3 escrow_verified by the policy
+  [chat] -> operator: order.json 
+  [chat] -> arbiter: order.json 
+
+== policy: payment request; the client pays (testnet buyer wallet)
+order OP5A-083409: the client pays 0.05030000 TAZ ($200.00 at $4000.00/ZEC + 30000 zat network fee budget)
+  within 1800 s of the quote (2026-12-01T00:03:41.140Z), to utest1xh0vkxchyde43qk54pw676n0gewmlzua04at90lmerwlyfdxlf84jmt67dyywhaedra08x2dchq5hu785gqaem8hpnr05x9jzszefxvs
+  payment request: zcash:?address=utest1xh0vkxchyde43qk54pw676n0gewmlzua04at90lmerwlyfdxlf84jmt67dyywhaedra08x2dchq5hu785gqaem8hpnr05x9jzszefxvs&amount=0.0503&memo=emVzY3JvdyBmdW5kIE9QNUEtMDgzNDA5IHRlcm1zIGM5YTRkYzU4NWIyZGJjZTA
+[2m2026-12-01T00:03:41.242638Z[0m [32m INFO[0m [2mzcash_devtool::remote[0m[2m:[0m Connecting to testnet.zec.rocks:443
+[2m2026-12-01T00:03:41.675728Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Sapling tree has 6 subtrees
+[2m2026-12-01T00:03:41.808685Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Orchard tree has 3 subtrees
+[2m2026-12-01T00:03:41.917327Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Ironwood tree has 20 subtrees
+[2m2026-12-01T00:03:42.041372Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Latest block height is 4682898
+[2m2026-12-01T00:03:42.068295Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Refreshing UTXOs for AccountUuid(daa3cbe6-1fa8-4ec6-86fc-634cf2d4b523) from height 0
+[2m2026-12-01T00:03:42.207062Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Fetching scan ranges
+[2m2026-12-01T00:03:42.207285Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Fetched 1 scan ranges
+[2m2026-12-01T00:03:42.207309Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Fetching ChainTip(4682898..4682899)
+[2m2026-12-01T00:03:42.633420Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Scanning ChainTip(4682898..4682899)
+[2m2026-12-01T00:03:42.917423Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Scan complete for range ChainTip(4682898..4682899); progress is 3137/3137
+[2m2026-12-01T00:03:42.917508Z[0m [32m INFO[0m [2mzcash_devtool::commands::wallet::sync[0m[2m:[0m Waiting for cached blocks to be deleted...
+[2m2026-12-01T00:03:42.948150Z[0m [32m INFO[0m [2mzcash_devtool::remote[0m[2m:[0m Connecting to testnet.zec.rocks:443
+07bbe7f083058044cab2816b16bc899457adba17e829f1d6832994da2d778763
+  waiting for a deposit of 0.05030000 TAZ to appear, testnet tip 4682897
+  waiting for a deposit of 0.05030000 TAZ to appear, testnet tip 4682900
+  deposit seen at 2026-12-01T00:05:36.657Z
+  waiting for the deposit to be spendable (10 confirmations), testnet tip 4682903
+  waiting for the deposit to be spendable (10 confirmations), testnet tip 4682904
+  waiting for the deposit to be spendable (10 confirmations), testnet tip 4682905
+  waiting for the deposit to be spendable (10 confirmations), testnet tip 4682906
+  waiting for the deposit to be spendable (10 confirmations), testnet tip 4682907
+  waiting for the deposit to be spendable (10 confirmations), testnet tip 4682909
+  the wallet does not show the deposit's memo; matched on the amount and the single note
+order OP5A-083409: funded with 0.05030000 TAZ, tx 07bbe7f083058044cab2816b16bc899457adba17e829f1d6832994da2d778763 @4682901; event 4 recorded
+  [chat] -> operator: order.json 
+  [chat] -> arbiter: order.json 
+
+== operator: preview delivered (signed on the operator's machine)
+order OP5A-083409: event 5 preview_delivered signed by the operator; sha256 0420e3e13be24fac9d176e9dd19d1eaccb3cc65d2530ecd96f8896d9bf1cf959
+  milestones after it: {"preview":"payable","acceptance":"locked"}
+  send /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/operator/event-5-preview_delivered.json
+  [chat] -> policy: event-5-preview_delivered.json 
+  added event 5 preview_delivered by the operator
+
+== stage preview_payout: policy issues and builds; operator checks and commits just in time; policy packages and signs; operator signs
+order OP5A-083409: stage OP5A-083409/1-preview_payout issued by the policy, $50.00 at $4000.00/ZEC
+  pays seller 1250000 zat; network fee 10000; change 3770000; memo "zescrow stage 58c3ba250f6b147ee7512099ec5fd364"
+order OP5A-083409: built /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/policy/order/stage-1.proven.pczt
+  stage OP5A-083409/1-preview_payout (preview_paid), issued by the policy at 2026-12-01T00:11:38.079Z
+    pays 1250000 zat to the seller utest197jhccyr9h…usqckzuz
+    change 3770000 zat back to the escrow; network fee 10000 zat; memo "zescrow stage 58c3ba250f6b147ee7512099ec5fd364"
+    PCZT checked: every output opened and matched; sighash 765b3f604730464557fd425b500fd4d6cb10692ac227f6944a8f4d05421a3d24; 1 spend(s)
+  the transaction expires about 40 blocks (~50 min) after it was built: collect the signature shares before then
+  [chat] -> operator: order.json stage-1-preview_payout.json stage-1.proven.pczt 
+  on chain: deposit tx 07bbe7f083058044… mined at 4682901
+  on chain: the escrow holds 5030000 zat, as the order state says (tip 4682910)
+operator: order OP5A-083409
+  stage OP5A-083409/1-preview_payout (preview_paid), issued by the policy at 2026-12-01T00:11:38.079Z
+    pays 1250000 zat to the seller utest197jhccyr9h…usqckzuz
+    change 3770000 zat back to the escrow; network fee 10000 zat; memo "zescrow stage 58c3ba250f6b147ee7512099ec5fd364"
+    PCZT checked: every output opened and matched; sighash 765b3f604730464557fd425b500fd4d6cb10692ac227f6944a8f4d05421a3d24; 1 spend(s)
+operator: 1 commitment(s): operator-s1-mx3xzhq20r6je9.commit.json (public; the nonces stay in /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/operator/nonces)
+  [chat] -> policy: operator-s1-mx3xzhq20r6je9.commit.json 
+  on chain: deposit tx 07bbe7f083058044… mined at 4682901
+  on chain: the escrow holds 5030000 zat, as the order state says (tip 4682910)
+policy: order OP5A-083409
+  stage OP5A-083409/1-preview_payout (preview_paid), issued by the policy at 2026-12-01T00:11:38.079Z
+    pays 1250000 zat to the seller utest197jhccyr9h…usqckzuz
+    change 3770000 zat back to the escrow; network fee 10000 zat; memo "zescrow stage 58c3ba250f6b147ee7512099ec5fd364"
+    PCZT checked: every output opened and matched; sighash 765b3f604730464557fd425b500fd4d6cb10692ac227f6944a8f4d05421a3d24; 1 spend(s)
+policy: 1 commitment(s): policy-s1-mx3xzjhgnsdd0h.commit.json (public; the nonces stay in /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/policy/nonces)
+order OP5A-083409: 1 signing package(s) for sighash 765b3f6047304645…: package-1-0.json
+  on chain: deposit tx 07bbe7f083058044… mined at 4682901
+  on chain: the escrow holds 5030000 zat, as the order state says (tip 4682911)
+policy: order OP5A-083409
+  stage OP5A-083409/1-preview_payout (preview_paid), issued by the policy at 2026-12-01T00:11:38.079Z
+    pays 1250000 zat to the seller utest197jhccyr9h…usqckzuz
+    change 3770000 zat back to the escrow; network fee 10000 zat; memo "zescrow stage 58c3ba250f6b147ee7512099ec5fd364"
+    PCZT checked: every output opened and matched; sighash 765b3f604730464557fd425b500fd4d6cb10692ac227f6944a8f4d05421a3d24; 1 spend(s)
+  signed: send policy-1-0.sigshare.json
+  [chat] -> operator: package-1-0.json 
+  on chain: deposit tx 07bbe7f083058044… mined at 4682901
+  on chain: the escrow holds 5030000 zat, as the order state says (tip 4682911)
+operator: order OP5A-083409
+  stage OP5A-083409/1-preview_payout (preview_paid), issued by the policy at 2026-12-01T00:11:38.079Z
+    pays 1250000 zat to the seller utest197jhccyr9h…usqckzuz
+    change 3770000 zat back to the escrow; network fee 10000 zat; memo "zescrow stage 58c3ba250f6b147ee7512099ec5fd364"
+    PCZT checked: every output opened and matched; sighash 765b3f604730464557fd425b500fd4d6cb10692ac227f6944a8f4d05421a3d24; 1 spend(s)
+  signed: send operator-1-0.sigshare.json
+  try: operator signs the same stage a second time
+the nonces for s1-mx3xzhq20r6je9 were already used or are in use: ask for a package with a fresh commitment
+  [chat] -> policy: operator-1-0.sigshare.json 
+  aggregated spend 812c1407… from policy + operator (verified against the rerandomized group key)
+  $ zcash-sign sign -i stage-1.proven.pczt -o stage-1.signed.pczt
+order OP5A-083409: stage OP5A-083409/1-preview_payout tx 243d1a42054d8f4a94f627c22a6910cbd6d40f505b42fd5745463047603f5b76 broadcast
+  waiting for the stage to be mined, testnet tip 4682911
+  waiting for the stage to be mined, testnet tip 4682912
+  mined at 4682913; milestones {"preview":"paid","acceptance":"locked"}, escrow 0.03770000 TAZ
+  send the updated order.json to the other parties
+  [chat] -> operator: order.json 
+  [chat] -> arbiter: order.json 
+
+== operator: client accepted (signed on the operator's machine)
+order OP5A-083409: event 6 accepted signed by the operator; sha256 1c20acd5142027a7191452c8661de8b04ec7abee2218f2a786f6d0c52d90244c
+  milestones after it: {"preview":"paid","acceptance":"payable"}
+  send /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/operator/event-6-accepted.json
+  [chat] -> policy: event-6-accepted.json 
+  added event 6 accepted by the operator
+
+== stage acceptance_payout: policy issues and builds; operator checks and commits just in time; policy packages and signs; operator signs
+order OP5A-083409: stage OP5A-083409/2-acceptance_payout issued by the policy, $150.00 at $4000.00/ZEC
+  pays seller 3750000, reserve 5000 zat; network fee 15000; change 0; memo "zescrow stage c9eb15c7b021a50ec37682602734033f"
+  waiting for the escrow's 0.03770000 TAZ to be spendable, testnet tip 4682914
+order OP5A-083409: built /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/policy/order/stage-2.proven.pczt
+  stage OP5A-083409/2-acceptance_payout (acceptance_paid), issued by the policy at 2026-12-01T00:13:08.986Z
+    pays 3750000 zat to the seller utest197jhccyr9h…usqckzuz
+    pays 5000 zat to the reserve utest103cv9dfmfq…hqwvurq7
+    change 0 zat back to the escrow; network fee 15000 zat; memo "zescrow stage c9eb15c7b021a50ec37682602734033f"
+    PCZT checked: every output opened and matched; sighash e1c6068b772e6c4d78ca53fc3c0091746c47282f2a3ece9e8fdd7019633195a0; 1 spend(s)
+  the transaction expires about 40 blocks (~50 min) after it was built: collect the signature shares before then
+  [chat] -> operator: order.json stage-2-acceptance_payout.json stage-2.proven.pczt 
+  on chain: deposit tx 07bbe7f083058044… mined at 4682901
+  on chain: OP5A-083409/1-preview_payout tx 243d1a42054d8f4a… mined at 4682913
+  on chain: the escrow holds 3770000 zat, as the order state says (tip 4682915)
+operator: order OP5A-083409
+  stage OP5A-083409/2-acceptance_payout (acceptance_paid), issued by the policy at 2026-12-01T00:13:08.986Z
+    pays 3750000 zat to the seller utest197jhccyr9h…usqckzuz
+    pays 5000 zat to the reserve utest103cv9dfmfq…hqwvurq7
+    change 0 zat back to the escrow; network fee 15000 zat; memo "zescrow stage c9eb15c7b021a50ec37682602734033f"
+    PCZT checked: every output opened and matched; sighash e1c6068b772e6c4d78ca53fc3c0091746c47282f2a3ece9e8fdd7019633195a0; 1 spend(s)
+operator: 1 commitment(s): operator-s2-mx3y2rg15mtdhy.commit.json (public; the nonces stay in /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/operator/nonces)
+  [chat] -> policy: operator-s2-mx3y2rg15mtdhy.commit.json 
+  on chain: deposit tx 07bbe7f083058044… mined at 4682901
+  on chain: OP5A-083409/1-preview_payout tx 243d1a42054d8f4a… mined at 4682913
+  on chain: the escrow holds 3770000 zat, as the order state says (tip 4682915)
+policy: order OP5A-083409
+  stage OP5A-083409/2-acceptance_payout (acceptance_paid), issued by the policy at 2026-12-01T00:13:08.986Z
+    pays 3750000 zat to the seller utest197jhccyr9h…usqckzuz
+    pays 5000 zat to the reserve utest103cv9dfmfq…hqwvurq7
+    change 0 zat back to the escrow; network fee 15000 zat; memo "zescrow stage c9eb15c7b021a50ec37682602734033f"
+    PCZT checked: every output opened and matched; sighash e1c6068b772e6c4d78ca53fc3c0091746c47282f2a3ece9e8fdd7019633195a0; 1 spend(s)
+policy: 1 commitment(s): policy-s2-mx3y2t95tahjxj.commit.json (public; the nonces stay in /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409/policy/nonces)
+order OP5A-083409: 1 signing package(s) for sighash e1c6068b772e6c4d…: package-2-0.json
+  on chain: deposit tx 07bbe7f083058044… mined at 4682901
+  on chain: OP5A-083409/1-preview_payout tx 243d1a42054d8f4a… mined at 4682913
+  on chain: the escrow holds 3770000 zat, as the order state says (tip 4682915)
+policy: order OP5A-083409
+  stage OP5A-083409/2-acceptance_payout (acceptance_paid), issued by the policy at 2026-12-01T00:13:08.986Z
+    pays 3750000 zat to the seller utest197jhccyr9h…usqckzuz
+    pays 5000 zat to the reserve utest103cv9dfmfq…hqwvurq7
+    change 0 zat back to the escrow; network fee 15000 zat; memo "zescrow stage c9eb15c7b021a50ec37682602734033f"
+    PCZT checked: every output opened and matched; sighash e1c6068b772e6c4d78ca53fc3c0091746c47282f2a3ece9e8fdd7019633195a0; 1 spend(s)
+  signed: send policy-2-0.sigshare.json
+  [chat] -> operator: package-2-0.json 
+  on chain: deposit tx 07bbe7f083058044… mined at 4682901
+  on chain: OP5A-083409/1-preview_payout tx 243d1a42054d8f4a… mined at 4682913
+  on chain: the escrow holds 3770000 zat, as the order state says (tip 4682915)
+operator: order OP5A-083409
+  stage OP5A-083409/2-acceptance_payout (acceptance_paid), issued by the policy at 2026-12-01T00:13:08.986Z
+    pays 3750000 zat to the seller utest197jhccyr9h…usqckzuz
+    pays 5000 zat to the reserve utest103cv9dfmfq…hqwvurq7
+    change 0 zat back to the escrow; network fee 15000 zat; memo "zescrow stage c9eb15c7b021a50ec37682602734033f"
+    PCZT checked: every output opened and matched; sighash e1c6068b772e6c4d78ca53fc3c0091746c47282f2a3ece9e8fdd7019633195a0; 1 spend(s)
+  signed: send operator-2-0.sigshare.json
+  try: operator signs the same stage a second time
+the nonces for s2-mx3y2rg15mtdhy were already used or are in use: ask for a package with a fresh commitment
+  [chat] -> policy: operator-2-0.sigshare.json 
+  aggregated spend ec7f65b6… from policy + operator (verified against the rerandomized group key)
+  $ zcash-sign sign -i stage-2.proven.pczt -o stage-2.signed.pczt
+order OP5A-083409: stage OP5A-083409/2-acceptance_payout tx a09531631970dd8f9ece3e2a2f28476c7491003cfc53ca784d6c2e778b06c6e1 broadcast
+  waiting for the stage to be mined, testnet tip 4682915
+  mined at 4682917; milestones {"preview":"paid","acceptance":"paid"}, escrow 0.00000000 TAZ (empty, order closed)
+  send the updated order.json to the other parties
+  [chat] -> operator: order.json 
+  [chat] -> arbiter: order.json 
+
+== summary
+order OP5A-083409 (test): $200.00, status closed, milestones {"preview":"paid","acceptance":"paid"}
+  terms sha256 c9a4dc585b2dbce003b2fe7f107f12b261c474c07c4be9f704a24a4e5acedadd
+  split 25% preview / 75% acceptance; cap checked: $200.00
+  price tolerance 100 bps (signers accept at most 200); quote max age 1800 s; network fee budget 30000 zat
+  seller utest197jhccyr9h55qx8603krk2ju9zvgnjstuj2uy0x9fsrm9jntdmxrdccl9syffa93d9csf7wew6czml70mryudvetjttza7vuusqckzuz
+  client refund utest1zp4373naexyut5gppxx4cyw09mh8876qhq6cyn0rnemy85s68rddcqrnht7lyvlyxz7gc9vk8cvp0zl4gh0g9su80swr8yfepgcr9j90
+  reserve utest103cv9dfmfqhkv8ptjlwmmyh84prafu3ktam8uva43sqckszt8jmdcafctrlx634sxaa2ucc5790t7q997juc2zje3ynxv6p7hqwvurq7
+  escrow utest1xh0vkxchyde43qk54pw676n0gewmlzua04at90lmerwlyfdxlf84jmt67dyywhaedra08x2dchq5hu785gqaem8hpnr05x9jzszefxvs
+  group key 5f5b44ee7d3babb46a5a91ea55f8afdaf55b280c654035307e50a33c9a11be08
+  event keys: operator 4638328dae73bff854d08c43b944603846082765c4e51ec0ab3d6a96e4ea4a26, arbiter 2f4d335fe870e3e50b5578c7462d8a40c9e597be6901f321754eb22bc484fc1c, policy a4103c97d16f5f55459fad50fcfa121973a280884a2355019d61ce6705c6ef13; quote key d544121299ace7b29864763f98a69e60dd0bc80e5fd6aa36fc2a36bc20b3c13c
+  event 1 escrow_verified by the operator at 2026-12-01T00:03:37.679Z
+  event 2 escrow_verified by the arbiter at 2026-12-01T00:03:38.851Z
+  event 3 escrow_verified by the policy at 2026-12-01T00:03:39.966Z
+  event 4 funded by the policy at 2026-12-01T00:11:35.956Z
+  event 5 preview_delivered by the operator at 2026-12-01T00:11:36.951Z
+  event 6 accepted by the operator at 2026-12-01T00:13:07.788Z
+  stage OP5A-083409/1-preview_payout: tx 243d1a42054d8f4a94f627c22a6910cbd6d40f505b42fd5745463047603f5b76 @4682913
+  stage OP5A-083409/2-acceptance_payout: tx a09531631970dd8f9ece3e2a2f28476c7491003cfc53ca784d6c2e778b06c6e1 @4682917
+  on chain: deposit tx 07bbe7f083058044… mined at 4682901
+  on chain: OP5A-083409/1-preview_payout tx 243d1a42054d8f4a… mined at 4682913
+  on chain: OP5A-083409/2-acceptance_payout tx a09531631970dd8f… mined at 4682917
+  on chain: the escrow holds 0 zat, as the order state says (tip 4682918)
+run directory: /Users/amir/predge-zcash-escrow/.state-testnet/op3/OP5A-083409
+EXIT 0

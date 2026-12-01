@@ -29,11 +29,13 @@ const COMPOSE = join(ROOT, "chain/compose.yaml");
 // fee (5,000 zat x max(2, actions)).
 
 // Share holders. P2P escrows: buyer, seller, arbiter. Marketplace mode (marketplace.ts): the
-// marketplace operator, the policy co-signer and the arbiter.
-export type Party = "buyer" | "seller" | "arbiter" | "operator" | "policy";
+// marketplace operator, the policy co-signer and the arbiter. CrowdStore mode (crowdstore-run.ts):
+// CrowdStore's PSP, CrowdStore's rules engine and CrowdStore's offline recovery key.
+export type Party = "buyer" | "seller" | "arbiter" | "operator" | "policy" | "psp" | "rules" | "recovery";
 // "marketplace" (fee address) and "reserve" (PriceLock reserve) only hold wallets to receive
 // (and, for the reserve, to pay top-ups) in demo/testnet runs; they never hold a FROST share.
-export type WalletParty = "buyer" | "seller" | "marketplace" | "reserve";
+// "exchange" (a testnet stand-in for the exchange in CrowdStore mode) and "ops" likewise.
+export type WalletParty = "buyer" | "seller" | "marketplace" | "reserve" | "exchange" | "ops";
 export const partyDir = (p: Party | WalletParty) => join(STATE, "parties", p);
 export const walletDir = (p: WalletParty) => (TESTNET && p === "buyer" ? TESTNET_BUYER : join(partyDir(p), "wallet"));
 export const ageFile = (p: WalletParty) => (TESTNET && p === "buyer" ? join(TESTNET_BUYER, "identity.age") : join(partyDir(p), "wallet.age"));
@@ -90,7 +92,17 @@ export async function waitChain(what: string, done: () => { ok: boolean; tip: nu
   const until = Date.now() + minutes * 60_000;
   let shown = 0;
   for (;;) {
-    const { ok, tip } = done();
+    let r: { ok: boolean; tip: number };
+    try {
+      r = done();
+    } catch (e) {
+      // A dropped lightwalletd connection is not a failure of the escrow: retry until the deadline.
+      if (!/transport error|Connection reset|timed out|Unavailable|broken pipe/i.test(String(e)) || Date.now() > until) throw e;
+      say(`  lightwalletd connection dropped while waiting for ${what}; retrying`);
+      await sleep(20_000);
+      continue;
+    }
+    const { ok, tip } = r;
     if (ok) return tip;
     if (Date.now() > until) throw new Error(`timed out after ${minutes} min waiting for ${what} (tip ${tip})`);
     if (tip !== shown) say(`  waiting for ${what}, testnet tip ${tip}`);
@@ -112,7 +124,7 @@ export function partyAddress(p: WalletParty): string {
 }
 
 /** A wallet for a party that only receives here (marketplace fee, reserve), in demo and testnet runs. */
-export function ensureWallet(p: "marketplace" | "reserve"): string {
+export function ensureWallet(p: "marketplace" | "reserve" | "exchange" | "ops"): string {
   const w = walletDir(p);
   if (!existsSync(join(w, "keys.toml"))) {
     mkdirSync(partyDir(p), { recursive: true });
@@ -246,7 +258,15 @@ export function makeEscrowGroup(id: string, parties: [Party, Party, Party]): { a
   }
   writeFileSync(join(jobDir(id), "group.json"), readFileSync(join(tmp, "group.json")));
   rmSync(tmp, { recursive: true });
-  const ak = frost(["ak", "--group", join(jobDir(id), "group.json")]).trim();
+  return escrowFromGroup(join(jobDir(id), "group.json"), join(jobDir(id), "wallet"), `escrow-${id}`);
+}
+
+/**
+ * The escrow address and UFVK for a FROST group (group.json from keygen or DKG), checked with
+ * `zescrow-frost escrow-check`, and a view-only wallet for it in `wallet`.
+ */
+export function escrowFromGroup(groupFile: string, wallet: string, name: string): { ak: string; address: string; ufvk: string } {
+  const ak = frost(["ak", "--group", groupFile]).trim();
   // ZF zcash-sign derives the escrow's full viewing key and address from the group key.
   // It encodes for testnet; on regtest the app re-encodes the same keys with the regtest HRPs.
   const gen = spawnSync(BIN.zcashSign, ["generate", "--ak", ak, "-n", NET], { encoding: "utf8" });
@@ -255,10 +275,10 @@ export function makeEscrowGroup(id: string, parties: [Party, Party, Party]): { a
   const ufvk = /Viewing Key: "(\S+)"/.exec(gen.stdout)![1];
   const enc = (v: string) => (TESTNET ? v : frost(["reencode", "--value", v, "--network", "regtest"]).trim());
   const g = { ak, address: enc(ua), ufvk: enc(ufvk) };
-  const w = join(jobDir(id), "wallet");
+  frost(["escrow-check", "--group-ak", ak, "--ufvk", g.ufvk, "--address", g.address, "--network", TESTNET ? NET : "regtest"]);
   // Birthday defaults to the current tip, so the view-only wallet never scans old blocks.
-  devtool(["wallet", "-w", w, "init-fvk", "--name", `escrow-${id}`, "--fvk", g.ufvk, "-s", LIGHTWALLETD], { quiet: true });
-  if (!TESTNET) pinHeights(w);
+  devtool(["wallet", "-w", wallet, "init-fvk", "--name", name, "--fvk", g.ufvk, "-s", LIGHTWALLETD], { quiet: true });
+  if (!TESTNET) pinHeights(wallet);
   return g;
 }
 

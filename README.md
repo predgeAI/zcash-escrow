@@ -249,6 +249,114 @@ The run was resumed once on the same funded escrow after a fix to the last stage
 always adds a zero-value change output). Stage 1 and the diverted PCZT
 are test fixtures (`testnet-stage-change`, `testnet-stage-diverted`) for the Rust and npm tests.
 
+## Milestone orders on three machines (`zescrow order`, path OP3)
+
+The milestone order (25% on preview, 75% on acceptance, dispute refund; `app/src/milestones.ts`)
+for a real operator who runs their own machine and works in writing. Each party runs only its own
+steps in its own directory; everything exchanged is a public file.
+
+- **Keys:** ZF FROST DKG per order (`zescrow-frost dkg-start`, `dkg-round2`, `dkg-finish`). Each
+  party creates its own share; round-2 packages are age-encrypted to the addressee's X25519 key and
+  checked against the sender's commitment; the three parties compare the printed group key and
+  transcript hash. No machine ever holds two shares. Each round-1 file is signed with its party's
+  Ed25519 event key, and `dkg-round2 --expect-key <party>=<hex>` refuses a file not signed by the
+  key you expect. The arbiter publishes its event public key on its own channel (its website or
+  repository), not only in the shared chat, so the chat alone cannot swap it. The group key and
+  the transcript hash go into the terms; before any payment request, the operator and the
+  arbiter each sign `escrow_verified` over the terms hash, group key, transcript, address and
+  UFVK (`order verify-escrow`), and `funded` is refused without both.
+- **Before funding:** `zescrow order show --order order.json --group group.json` replays the order,
+  checks the $200 cap and runs `zescrow-frost escrow-check` (the escrow UFVK carries the group key
+  and the escrow address belongs to that UFVK).
+- **Events:** the operator signs `preview_delivered`, `accepted` and `dispute_opened` with its own
+  Ed25519 key (`order event-key`, `order event`); the evidence stays with the operator, only its
+  SHA-256 is recorded. The policy co-signer records the deposit and issues stage instructions
+  (`policy_pubkey` in the terms); the arbiter decides disputes and may record `dispute_opened`.
+- **Signing:** file rounds. Each signer keeps a pool of commitments (`order commit`); the
+  coordinator builds the PCZT and one signing package per spend (`order build`, `order package`);
+  each signer re-derives the stage from its own copy of the order, checks the PCZT with
+  `zescrow-frost sign-pczt` and returns a signature share (`order sign`); the coordinator
+  aggregates, broadcasts and records the stage (`order finish`). A PCZT expires about 40 blocks
+  after it is built, so the second signer has about 30 minutes.
+- **Nonces:** commitments are made just in time (`order commit --stage ... --pczt ...`, after the
+  signer checked the payout), one per spend. Nonces are written once (mode 0600, `create_new`) in a
+  0700 `nonces/` directory and deleted when used. Keep every signer directory out of iCloud
+  Drive, Dropbox and Time Machine (`tmutil addexclusion <dir>`): a synced or backed-up nonce file
+  could be used twice.
+- **Each signer's own chain view:** `order commit`, `order sign` and `order ack-funding` read the
+  chain tip and the escrow from the signer's own view-only wallet (`--wallet`; mandatory on
+  mainnet, where `--chain-tip` is refused). Each signer should sync that wallet through a
+  lightwalletd it chooses (`LIGHTWALLETD=host:port`), not one run by Predge.
+- **Funding acknowledgement:** each signer runs `order ack-funding` promptly, within about an hour
+  of the `funded` event, with its own price at that time. A signer acknowledging later must pass
+  the historical price as of the funding quote's `issued_at`, not today's price.
+- **Key directory:** each signer's key share, event key, nonces and ledger must sit on a local
+  disk, never a network share (the nonce rename and the ledger lock rely on local filesystem
+  semantics).
+- **Refund without the operator:** when the operator is the seller and does not act, the arbiter
+  records the client's dispute, decides it, and arbiter + policy co-signer sign the refund.
+- **Mainnet:** the `order` commands run on mainnet with `ZESCROW_NETWORK=main` and
+  `--allow-mainnet` (not run on mainnet yet). The single-machine test paths OPA/OPB stay testnet only.
+
+`scripts/op-three-parties.sh A|B` runs it on testnet with the three parties in three directories.
+
+**Public testnet, 1.12.2026, after the third security review** ($200 funded at a test price of
+$4,000/ZEC; logs `testnet-run-OP6A.log` … `testnet-run-OP6D.log`). Every order ran the DKG with
+signed round-1 files, event keys bound to the DKG, `escrow_verified` from all three roles,
+`ack-funding` by every signer (its own price against the funding quote, its own wallet against
+the deposit), each signer's own view-only wallet and reference price (operator +0.3%, arbiter
+-0.3%). A, B and C ran start to finish; D (abandon rehearsal at +10%) needed one code fix
+mid-run (abandon-stage checked the PCZT against the main payee only) and continued on the same
+escrow.
+
+| Order | Step | Signers | Tx (height) | Outputs |
+|---|---|---|---|---|
+| OP6A-084714 | fund | client | `4dfbcdd2f8406b007a58165b954f41a15d952b8f18922ecfb1e702f1d9b2fbad` (4682940) | escrow 5,030,000 |
+| OP6A-084714 | preview 25% | operator + policy | `6fdf130b5785fa1676b916a8f800d7e4c41e3808be9fb8f0c9e55ec546410e6b` (4682952) | seller 1,250,000, change 3,770,000 |
+| OP6A-084714 | acceptance 75% | operator + policy | `3760741373c59437fd471b1c1fa79da554d8f437bdf2d9983cb8efebd801ae0c` (4682957) | seller 3,750,000, reserve 5,000; escrow empty |
+| OP6B-084824 | fund | client | `72f69fe6237030a23d56a97c5c8f8cfd009e0561cf3ac2909819167f973cdba3` (4682942) | escrow 5,030,000 |
+| OP6B-084824 | preview 25% | operator + policy | `44266cf2670f2ebaf07eaa404d8bc7b9385f9897426ef4e1c047674c185fe36b` (4682952) | seller 1,250,000, change 3,770,000 |
+| OP6B-084824 | arbiter dispute + `refund_buyer`; acceptance payout tried | arbiter (events) | (no tx) | refused: "the arbiter decided a refund: only the refund stage may run" |
+| OP6B-084824 | refund of the unpaid 75% | **arbiter + policy** | `b60577c9261dd6ad6b646f394d4136b9bcf62081aa71e41c720a4b084ba5849a` (4682957) | client 3,750,000, reserve 5,000; escrow empty |
+| OP6C-084934 | client pays 5,040,000 (10,000 too much) | client | `2788606ea9da2dd876066ad569e5bac812fde4d859e3218f63198627b6ce1f27` | not recorded as funding (over) |
+| OP6C-084934 | `return_deposit` (no quote) | **arbiter + policy** | `c5448dfa5ba9218a353c377c80821040bab524bb1bafee0ceb3e77ea44e73edd` (4682956) | client 5,030,000; escrow empty |
+| OP6D-084604 | fund at $4,000 | client | `d45b69154022c3d1a41c64a2aa50a2f249c83bda63255a4877308fda370b1957` (4682936) | escrow 5,030,000 |
+| OP6D-084604 | stage 1 preview at $4,400, built, never signed | (none) | (no tx; sighash `81f93463…`, expired at 4682986) | `stage_abandoned` recorded at tip 4683086 after the wallet showed it unmined |
+| OP6D-084604 | stage 2 preview at $4,400 (redone) | operator + policy | `9a78103a037106c6daaa5168cbe73e020e08aa1f58fa1cddb0634ad74746760c` (4683090) | seller 1,136,363 ($50), reserve 113,637 (PriceLock surplus), change 3,765,000 |
+| OP6D-084604 | stage 3 acceptance at $4,400 | operator + policy | `910f6b50efd31efadbcb3d46b7f44338a090320dfe351100adef5cc25e6317cc` (4683097) | seller 3,409,090 ($150), reserve 340,910; escrow empty |
+
+In D the reserve outputs (113,637 and 340,910 zat) are the surplus of the tranches fixed at
+funding; the signers' new reserve cap allowed them. Earlier runs: OP5*, OP4* and OP3* in the logs.
+
+## CrowdStore mode (marketplace-held keys, PriceLock via an exchange)
+
+Built from the two reasons CrowdStore gave for not adopting marketplace mode: PriceLock is a
+real conversion to fiat at an exchange (no reserve), and there must be no outside co-signer or
+arbiter. Details and the trust analysis: [`docs/crowdstore-mode.md`](docs/crowdstore-mode.md).
+
+- **Who holds shares:** all three are the marketplace's: its PSP, its rules engine and an offline
+  recovery key. Predge holds no key; an optional auditor checks the log against the chain with the
+  escrow's viewing key and signs a receipt.
+- **PriceLock:** a `convert_to_fiat` stage may pay only the exchange deposit address in the terms.
+  The PSP signs the conversion record. A payout or refund pays exactly the ZEC the exchange sends
+  back for the shares' fiat value, within a tolerance of a signed quote.
+- **Disputes:** `crowdstore-rules/1` over the delivery proof and a signed reputation snapshot;
+  the rules key cannot sign a different outcome.
+- **Not a custody change for the buyer:** the marketplace can move the escrow with its own keys,
+  and funds at the exchange are outside the escrow.
+
+**Public testnet, 25.11.2026 (paths CSA, CSB; exchange simulated by a testnet wallet):**
+
+| Order | Fund | Convert to exchange | Exchange return | Payout / refund |
+|---|---|---|---|---|
+| CSA-mwvwe9sy (normal, ZEC +5% at payout) | `28817582ffc594d970c5bac6fad34c39cf6d43354d413a08eb0fa29827d198fa` (4663436) | `c79a28b3eb1e09dae5548db2c3e48773f1725bb8f569078019eace85032a9ea3` (4663446) | `ef7897727e20653d662cc98b7d1ae63ae0fec24f88d944416030e21c1485a1b9` (4663456) | `9a65465383b887c45bf59f0d2be1ce2932eee2920f90abdef3e8cb7aec38c1a7` (4663466): seller 4,523,808, reward 190,476, fee 47,620, ops 5,000 |
+| CSB-mwvwv2me (rules-decided refund R4, ZEC −5%) | `a3edf3a6890568fd4d20283f1ee9f22ed81f7310dd884c1649fb5fe85c746b11` (4663468) | `b964e6f1c1d12d494fe3d57971bbedb6191c3147f4c0fa6eae3e622d4c7b6177` (4663478) | `078b06cffca4316f7e47d74b24451bd1dcea7eccba9b16ac81e496a292309a0d` (4663488) | `17ee0dab6c609f77490f294ece66198f7cc0d7a7fb880e7eba7521475b102549` (4663499): buyer 5,263,157 (full $20.00, fee included), ops 15,000 |
+
+Refused without a transaction: a conversion PCZT sent to a CrowdStore address instead of the
+exchange (the rules engine refuses to co-sign), a short-changing return, a payout to another
+address, a replay, a PSP-signed reputation snapshot, and a rules-key decision that contradicts
+the rules.
+
 ## Answers to the committee's FROST questions
 
 These are the problems raised when earlier FROST grants were reviewed (20 Jul minutes):

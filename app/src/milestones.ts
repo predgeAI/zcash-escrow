@@ -47,6 +47,14 @@ export interface OrderTerms {
   operator_pubkey: string;
   arbiter_pubkey: string;
   quote_pubkey: string;
+  /**
+   * The policy co-signer's Ed25519 key (optional). When set, the policy co-signer may record the
+   * `funded` event and issue stage instructions. It still needs a second FROST share for any
+   * payout, and every other signer re-derives the stage from its own replica before signing.
+   */
+  policy_pubkey?: string;
+  /** DKG transcript hash every party printed at `dkg-finish` (absent for trusted-dealer keys). */
+  dkg_transcript?: string;
   quote_max_age_s: number;
   price_tolerance_bps: number;
   network_fee_budget_zat: number;
@@ -59,13 +67,61 @@ export type OrderEvent =
   /** The client confirmed in writing that the final work matches the spec. */
   | { type: "accepted"; evidence_sha256: string; note: string }
   | { type: "dispute_opened"; by: "buyer" | "seller"; reason: string }
-  | { type: "dispute_resolved"; decision: "release_seller" | "refund_buyer"; reasons: string[] };
+  | { type: "dispute_resolved"; decision: "release_seller" | "refund_buyer"; reasons: string[] }
+  /**
+   * Before funding: the issuer checked on its own machine that the escrow address and UFVK belong
+   * to the group key its own DKG produced (`zescrow-frost escrow-check`) and that the DKG
+   * transcript matches. Every field must equal the terms.
+   */
+  /**
+   * The escrow received something other than exactly the requested deposit in one note (late,
+   * too much, too little, several notes): it is not recorded as funding. Everything in the escrow
+   * (`escrow_zat` in `notes` notes) goes back to the client with a return_deposit stage.
+   */
+  | { type: "deposit_rejected"; reason: string; escrow_zat: number; notes: number }
+  /**
+   * The transaction for the next stage expired before it was mined (its expiry height has
+   * passed): that stage seq is closed unexecuted and the payout is redone under the next seq.
+   * Each signer checks against its own chain tip that the named transaction can no longer be mined.
+   */
+  | { type: "stage_abandoned"; stage_id: string; sighash: string; expiry_height: number }
+  | { type: "escrow_verified"; terms_sha256: string; group_ak: string; dkg_transcript: string | null; escrow_address: string; escrow_ufvk: string };
 
-export type Issuer = "operator" | "arbiter";
+export type Issuer = "operator" | "arbiter" | "policy";
+const ISSUERS: Issuer[] = ["operator", "arbiter", "policy"];
+
+/** Default cap on one order (amount_usd_cents): $200. */
+export const DEFAULT_MAX_ORDER_USD_CENTS = 20_000;
+export interface OrderLimits { max_usd_cents?: number }
+
+/** Who may issue each event. */
+const EVENT_ISSUERS: Record<OrderEvent["type"], Issuer[]> = {
+  funded: ["operator", "policy"],
+  preview_delivered: ["operator"],
+  accepted: ["operator"],
+  // The arbiter may record a dispute the client raised when the operator (often the seller) does not.
+  dispute_opened: ["operator", "arbiter"],
+  dispute_resolved: ["arbiter"],
+  escrow_verified: ["operator", "arbiter", "policy"],
+  deposit_rejected: ["policy", "arbiter"],
+  stage_abandoned: ["policy", "arbiter"],
+};
+
+/** The terms' public key for an issuer. */
+export function issuerKey(t: OrderTerms, issuer: Issuer): string {
+  if (issuer === "operator") return t.operator_pubkey;
+  if (issuer === "arbiter") return t.arbiter_pubkey;
+  if (issuer === "policy" && t.policy_pubkey) return t.policy_pubkey;
+  throw new IllegalTransition(`the terms name no ${issuer} key`);
+}
 
 export interface OrderEnvelope {
   schema: typeof ORDER_EVENT_SCHEMA;
   order_id: string;
+  /** The terms this event is about, so an event cannot be replayed into another order's log. */
+  terms_sha256: string;
+  /** "main" | "test" | "regtest", from the escrow address. */
+  network: string;
   seq: number;
   at: string;
   event: OrderEvent;
@@ -78,9 +134,9 @@ export interface SignedOrderEvent {
 }
 
 export type MilestoneState = "locked" | "payable" | "paid" | "refunded";
-export type OrderStageKind = "preview_payout" | "acceptance_payout" | "refund";
+export type OrderStageKind = "preview_payout" | "acceptance_payout" | "refund" | "return_deposit";
 const STAGE_MILESTONE: Record<"preview_payout" | "acceptance_payout", Milestone> = { preview_payout: "preview", acceptance_payout: "acceptance" };
-const TRANSITION: Record<OrderStageKind, string> = { preview_payout: "preview_paid", acceptance_payout: "acceptance_paid", refund: "refunded" };
+const TRANSITION: Record<OrderStageKind, string> = { preview_payout: "preview_paid", acceptance_payout: "acceptance_paid", refund: "refunded", return_deposit: "deposit_returned" };
 
 export interface OrderState {
   terms: OrderTerms;
@@ -99,6 +155,10 @@ export interface OrderState {
   event_seq: number;
   next_stage_seq: number;
   executed: string[];
+  /** Who has signed escrow_verified (before funding). */
+  escrow_verified_by: Issuer[];
+  /** Set when the deposit was rejected: only return_deposit may run. */
+  deposit_rejected: { reason: string; notes: number } | null;
   log: string[];
 }
 
@@ -115,16 +175,21 @@ function quoteOk(q: SignedQuote, t: OrderTerms, at: Date, reference?: number) {
   try { return checkQuote(q, quotePolicy(t), at, reference); } catch (e) { return illegal((e as Error).message); }
 }
 
-export function validateOrderTerms(t: OrderTerms): void {
+export function validateOrderTerms(t: OrderTerms, limits: OrderLimits = {}): void {
   if (t.schema !== ORDER_SCHEMA) throw new Error("not a milestone-order/1 terms object");
   if (!t.order_id || /[^A-Za-z0-9_.-]/.test(t.order_id)) throw new Error("order_id must be [A-Za-z0-9_.-]+");
   if (!isInt(t.amount_usd_cents, 1)) throw new Error("amount_usd_cents must be a positive integer");
+  const max = limits.max_usd_cents ?? DEFAULT_MAX_ORDER_USD_CENTS;
+  if (t.amount_usd_cents > max) throw new Error(`amount_usd_cents ${t.amount_usd_cents} is above the order cap of ${max} cents ($${(max / 100).toFixed(2)})`);
   if (!MILESTONES.every((m) => isInt(t.split[m], 1)) || MILESTONES.reduce((a, m) => a + t.split[m], 0) !== BPS)
     throw new Error("split must be positive integers summing to 10000 bps");
   const addrs = [t.seller_address, t.buyer_refund_address, t.reserve_address, t.escrow_address];
   if (addrs.some((a) => !a) || new Set(addrs).size !== addrs.length) throw new Error("seller, refund, reserve and escrow addresses are required and must differ");
   for (const k of ["escrow_ufvk", "group_ak", "operator_pubkey", "arbiter_pubkey", "quote_pubkey"] as const) if (!t[k]) throw new Error(`${k} is required`);
-  if (t.operator_pubkey === t.arbiter_pubkey) throw new Error("operator and arbiter must use different keys");
+  // Mainnet escrows come from the DKG only: the terms must carry its transcript.
+  if (t.escrow_address.startsWith("u1") && !t.dkg_transcript) throw new Error("mainnet terms need the DKG transcript (dkg_transcript)");
+  const keys = [t.operator_pubkey, t.arbiter_pubkey, ...(t.policy_pubkey !== undefined ? [t.policy_pubkey] : [])];
+  if (new Set(keys).size !== keys.length) throw new Error("operator, arbiter and policy must use different keys");
   if (!isInt(t.quote_max_age_s, 1) || !isInt(t.price_tolerance_bps) || !isInt(t.network_fee_budget_zat)) throw new Error("bad quote policy or fee budget");
 }
 
@@ -134,14 +199,22 @@ export function splitOrder(total: number, split: Record<Milestone, number>): Rec
   return { preview, acceptance: total - preview };
 }
 
-export function newOrder(terms: OrderTerms): OrderState {
-  validateOrderTerms(terms);
+export function newOrder(terms: OrderTerms, limits: OrderLimits = {}): OrderState {
+  validateOrderTerms(terms, limits);
   return {
     terms, terms_sha256: sha256(canonical(terms)), status: "created", preview_delivered: false, accepted: false, disputed: false,
     refund_due: false, shares: { preview: "locked", acceptance: "locked" }, fiat_cents: splitOrder(terms.amount_usd_cents, terms.split),
     tranche_zat: { preview: 0, acceptance: 0 }, principal_zat: 0, funded_zat: 0, escrow_zat: 0, event_seq: 0, next_stage_seq: 1,
-    executed: [], log: [],
+    executed: [], escrow_verified_by: [], deposit_rejected: null, log: [],
   };
+}
+
+/** The network an escrow address is for, from its unified-address prefix. */
+export function networkOf(ua: string): string {
+  if (ua.startsWith("uregtest1")) return "regtest";
+  if (ua.startsWith("utest1")) return "test";
+  if (ua.startsWith("u1")) return "main";
+  return "unknown";
 }
 
 export const orderFundingZat = (t: OrderTerms, q: SignedQuote) => zatForFiat(t.amount_usd_cents, q.quote.price_micros) + t.network_fee_budget_zat;
@@ -150,7 +223,7 @@ export const orderFundingZat = (t: OrderTerms, q: SignedQuote) => zatForFiat(t.a
 
 export function signOrderEvent(state: OrderState, event: OrderEvent, issuer: Issuer, key: ArbiterKey, at = new Date()): SignedOrderEvent {
   const envelope: OrderEnvelope = {
-    schema: ORDER_EVENT_SCHEMA, order_id: state.terms.order_id, seq: state.event_seq + 1, at: at.toISOString(), event, issuer, issuer_pubkey: key.pubHex,
+    schema: ORDER_EVENT_SCHEMA, order_id: state.terms.order_id, terms_sha256: state.terms_sha256, network: networkOf(state.terms.escrow_address), seq: state.event_seq + 1, at: at.toISOString(), event, issuer, issuer_pubkey: key.pubHex,
   };
   return { envelope, signature: signCanonical(envelope, key) };
 }
@@ -159,22 +232,30 @@ export function applyOrderEvent(state: OrderState, se: SignedOrderEvent): OrderS
   const e = se.envelope;
   const t = state.terms;
   if (e.schema !== ORDER_EVENT_SCHEMA || e.order_id !== t.order_id) illegal("event is for another order");
-  const want = e.issuer === "operator" ? t.operator_pubkey : e.issuer === "arbiter" ? t.arbiter_pubkey : illegal("unknown issuer");
+  if (e.terms_sha256 !== state.terms_sha256) illegal("event is for other terms");
+  if (e.network !== networkOf(t.escrow_address)) illegal(`event is for network ${e.network}, the escrow is on ${networkOf(t.escrow_address)}`);
+  if (!ISSUERS.includes(e.issuer)) illegal("unknown issuer");
+  const want = issuerKey(t, e.issuer);
   if (e.issuer_pubkey !== want || !verifyCanonical(e, se.signature, want)) illegal(`event signature is not the ${e.issuer}'s`);
   if (e.seq !== state.event_seq + 1) illegal(`event seq ${e.seq} replayed or out of order (expected ${state.event_seq + 1})`);
   const s = clone(state);
   s.event_seq = e.seq;
   const ev = e.event;
-  if (ev.type !== "dispute_resolved" && e.issuer !== "operator") illegal(`${ev.type} must be issued by the operator`);
+  const allowed = EVENT_ISSUERS[ev.type];
+  if (allowed && !allowed.includes(e.issuer)) illegal(`${ev.type} must be issued by the ${allowed.join(" or the ")}`);
   if (s.status === "closed") illegal(`order is closed; ${ev.type} not allowed`);
   const open = () => {
     if (s.status !== "funded") illegal(`${ev.type} before funding`);
     if (s.disputed) illegal(`dispute open: ${ev.type} is decided by the arbiter`);
     if (s.refund_due || MILESTONES.some((m) => s.shares[m] === "refunded")) illegal("order is being refunded");
+    if (s.deposit_rejected) illegal("the deposit was rejected: it goes back to the client");
   };
   switch (ev.type) {
     case "funded": {
       if (s.status !== "created") illegal("order is already funded");
+      // DKG orders: the operator and the arbiter each signed the terms and checked the escrow first.
+      if ((t.dkg_transcript || networkOf(t.escrow_address) === "main") && !(["operator", "arbiter"] as Issuer[]).every((i) => s.escrow_verified_by.includes(i)))
+        illegal("funding before the operator and the arbiter both signed escrow_verified");
       const paid = Date.parse(ev.paid_at);
       if (!Number.isFinite(paid) || paid > Date.parse(e.at) + 60_000) illegal("funding paid_at is missing or after the event");
       quoteOk(ev.quote, t, new Date(paid));
@@ -204,10 +285,39 @@ export function applyOrderEvent(state: OrderState, se: SignedOrderEvent): OrderS
       break;
     case "dispute_opened":
       if (s.status !== "funded") illegal("nothing to dispute before funding");
+      if (s.deposit_rejected) illegal("the deposit was rejected: nothing to dispute");
       if (s.disputed) illegal("dispute already open");
       if (MILESTONES.every((m) => settled(s.shares[m]))) illegal("nothing left in escrow to dispute");
+      // After the client's acceptance, payable milestones are the seller's: only locked ones can still be refunded.
+      if (s.accepted && !MILESTONES.some((m) => s.shares[m] === "locked")) illegal("the client accepted: no locked milestone is left to dispute");
       s.disputed = true;
       break;
+    case "stage_abandoned": {
+      if (s.status !== "funded") illegal("no stage to abandon");
+      if (!ev.stage_id.startsWith(`${t.order_id}/${s.next_stage_seq}-`)) illegal(`stage_abandoned must name the pending stage seq ${s.next_stage_seq}`);
+      if (!/^[0-9a-f]{64}$/.test(ev.sighash) || !isInt(ev.expiry_height, 1)) illegal("stage_abandoned needs the sighash and expiry height of the expired transaction");
+      s.next_stage_seq += 1;
+      break;
+    }
+    case "deposit_rejected": {
+      if (s.status !== "created") illegal("deposit_rejected comes instead of funding, not after it");
+      if (!isInt(ev.escrow_zat, 1) || !isInt(ev.notes, 1)) illegal("deposit_rejected needs the escrow balance and its note count");
+      if (!ev.reason) illegal("deposit_rejected needs a reason");
+      s.status = "funded";
+      s.funded_zat = s.escrow_zat = ev.escrow_zat;
+      s.deposit_rejected = { reason: ev.reason, notes: ev.notes };
+      break;
+    }
+    case "escrow_verified": {
+      if (s.status !== "created") illegal("escrow_verified comes before funding");
+      if (s.escrow_verified_by.includes(e.issuer)) illegal(`the ${e.issuer} already verified the escrow`);
+      if (ev.terms_sha256 !== s.terms_sha256) illegal("escrow_verified is for other terms");
+      if (ev.group_ak !== t.group_ak || ev.escrow_address !== t.escrow_address || ev.escrow_ufvk !== t.escrow_ufvk)
+        illegal("escrow_verified names another group key, address or UFVK than the terms");
+      if ((ev.dkg_transcript ?? null) !== (t.dkg_transcript ?? null)) illegal("escrow_verified names another DKG transcript than the terms");
+      s.escrow_verified_by.push(e.issuer);
+      break;
+    }
     case "dispute_resolved":
       if (e.issuer !== "arbiter") illegal("only the arbiter resolves a dispute");
       if (!s.disputed) illegal("no dispute to resolve");
@@ -248,7 +358,8 @@ export interface OrderStageInstruction {
   transition: { event: string; shares: Milestone[]; from: Partial<Record<Milestone, MilestoneState>>; to: MilestoneState };
   state_sha256: string;
   fiat_usd_cents: number;
-  quote: SignedQuote;
+  /** Null for return_deposit, which pays back what is in the escrow whatever the price. */
+  quote: SignedQuote | null;
   due_zat: number;
   tranche_zat: number;
   recipient: { party: "seller" | "buyer"; address: string; source: "order terms" };
@@ -275,7 +386,7 @@ export function orderStateHash(s: OrderState): string {
 
 export interface OrderStageRequest {
   stage: OrderStageKind;
-  quote: SignedQuote;
+  quote?: SignedQuote;
   issuer?: Issuer;
   issuer_pubkey?: string;
   at?: Date;
@@ -288,10 +399,13 @@ export function planOrderStage(s: OrderState, req: OrderStageRequest): OrderStag
   if (s.status === "closed") illegal("order is closed: the escrow is empty");
   if (s.disputed) illegal("dispute open: nothing signs until the arbiter resolves it");
   if (s.refund_due && req.stage !== "refund") illegal("the arbiter decided a refund: only the refund stage may run");
+  if (s.deposit_rejected && req.stage !== "return_deposit") illegal("the deposit was rejected: only return_deposit may run");
+  if (req.stage === "return_deposit") return planReturnDeposit(s, req, at);
   let shares: Milestone[];
   let party: "seller" | "buyer";
   if (req.stage === "refund") {
-    shares = MILESTONES.filter((m) => !settled(s.shares[m]));
+    // Before acceptance every unpaid milestone is refundable; after it, only locked ones.
+    shares = MILESTONES.filter((m) => !settled(s.shares[m]) && (!s.accepted || s.shares[m] === "locked"));
     if (shares.length === 0) illegal("nothing left to refund");
     if (!s.refund_due) illegal("a refund needs the arbiter's refund decision");
     party = "buyer";
@@ -302,6 +416,7 @@ export function planOrderStage(s: OrderState, req: OrderStageRequest): OrderStag
     party = "seller";
   } else return illegal(`unknown stage ${req.stage as string}`);
   const address = party === "seller" ? t.seller_address : t.buyer_refund_address;
+  if (!req.quote) return illegal(`${req.stage} needs a quote`);
   quoteOk(req.quote, t, at);
 
   const fiat = shares.reduce((a, m) => a + s.fiat_cents[m], 0);
@@ -348,7 +463,33 @@ export function planOrderStage(s: OrderState, req: OrderStageRequest): OrderStag
   const issuer = req.issuer ?? "operator";
   return {
     ...body, memo: `zescrow stage ${sha256(canonical(body)).slice(0, 32)}`, issuer,
-    issuer_pubkey: req.issuer_pubkey ?? (issuer === "operator" ? t.operator_pubkey : t.arbiter_pubkey), issued_at: at.toISOString(),
+    issuer_pubkey: req.issuer_pubkey ?? issuerKey(t, issuer), issued_at: at.toISOString(),
+  };
+}
+
+/** Return everything in a rejected deposit to the client's refund address, emptying the escrow. */
+function planReturnDeposit(s: OrderState, req: OrderStageRequest, at: Date): OrderStageInstruction {
+  const t = s.terms;
+  if (!s.deposit_rejected) illegal("return_deposit needs a deposit_rejected event");
+  if (req.quote) illegal("return_deposit takes no quote: it returns what is in the escrow");
+  // One action per spent note, at least two (the payment and zcash-devtool's empty change output).
+  const fee = zip317Fee(Math.max(s.deposit_rejected!.notes, 2));
+  const pay = s.escrow_zat - fee;
+  if (pay <= 0) illegal(`the ${s.escrow_zat} zat in the escrow cannot pay the ${fee} zat network fee`);
+  const seq = s.next_stage_seq;
+  const body: Omit<OrderStageInstruction, "memo" | "issuer" | "issuer_pubkey" | "issued_at"> = {
+    schema: STAGE_SCHEMA, kind: "stage", order_schema: ORDER_SCHEMA, deal_id: t.order_id, terms_sha256: s.terms_sha256,
+    escrow_address: t.escrow_address, group_ak: t.group_ak, stage_id: `${t.order_id}/${seq}-return_deposit`, seq, stage: "return_deposit",
+    transition: { event: TRANSITION.return_deposit, shares: [...MILESTONES], from: { ...s.shares }, to: "refunded" },
+    state_sha256: orderStateHash(s), fiat_usd_cents: 0, quote: null, due_zat: pay, tranche_zat: s.escrow_zat,
+    recipient: { party: "buyer", address: t.buyer_refund_address, source: "order terms" },
+    payments: [{ to: t.buyer_refund_address, party: "buyer", zat: pay, purpose: "obligation" }],
+    reserve_topup: null, escrow_before_zat: s.escrow_zat, network_fee_zat: fee, change: null,
+  };
+  const issuer = req.issuer ?? "policy";
+  return {
+    ...body, memo: `zescrow stage ${sha256(canonical(body)).slice(0, 32)}`, issuer,
+    issuer_pubkey: req.issuer_pubkey ?? issuerKey(t, issuer), issued_at: at.toISOString(),
   };
 }
 
@@ -373,13 +514,15 @@ export function checkOrderStage(s: OrderState, ss: SignedOrderStage, opts: { now
   if (ins.schema !== STAGE_SCHEMA || ins.kind !== "stage" || ins.order_schema !== ORDER_SCHEMA) illegal("not an order stage instruction");
   if (ins.deal_id !== t.order_id || ins.terms_sha256 !== s.terms_sha256 || ins.escrow_address !== t.escrow_address || ins.group_ak !== t.group_ak)
     illegal("instruction is for another order or escrow");
-  const key = ins.issuer === "operator" ? t.operator_pubkey : ins.issuer === "arbiter" ? t.arbiter_pubkey : illegal("unknown issuer");
+  if (!ISSUERS.includes(ins.issuer)) illegal("unknown issuer");
+  const key = issuerKey(t, ins.issuer);
   if (ins.issuer_pubkey !== key || !verifyCanonical(ins, ss.signature, key)) illegal(`instruction signature is not the ${ins.issuer}'s`);
   const signed = new Set(opts.signed ?? []);
   if (s.executed.includes(ins.stage_id) || signed.has(ins.stage_id)) illegal(`stage ${ins.stage_id} already executed: replay refused`);
   if (ins.seq !== s.next_stage_seq) illegal(`stage seq ${ins.seq} is not the next stage (${s.next_stage_seq})`);
-  quoteOk(ins.quote, t, opts.now ?? new Date(), opts.reference_price_micros);
-  const plan = planOrderStage(s, { stage: ins.stage, quote: ins.quote, issuer: ins.issuer, issuer_pubkey: ins.issuer_pubkey, at: new Date(ins.issued_at) });
+  if (ins.quote) quoteOk(ins.quote, t, opts.now ?? new Date(), opts.reference_price_micros);
+  else if (ins.stage !== "return_deposit") illegal("instruction has no quote");
+  const plan = planOrderStage(s, { stage: ins.stage, quote: ins.quote ?? undefined, issuer: ins.issuer, issuer_pubkey: ins.issuer_pubkey, at: new Date(ins.issued_at) });
   if (canonical(plan) !== canonical(ins)) illegal("instruction does not match the stage the order state allows");
   const [main, ...rest] = ins.payments;
   return {
@@ -396,6 +539,7 @@ export function applyOrderStage(s: OrderState, ss: SignedOrderStage): OrderState
   const n = clone(s);
   for (const m of ins.transition.shares) n.shares[m] = ins.transition.to;
   if (ins.stage === "refund") n.refund_due = false;
+  if (ins.stage === "return_deposit") n.deposit_rejected = null;
   n.escrow_zat = ins.change?.zat ?? 0;
   n.executed.push(ins.stage_id);
   n.next_stage_seq += 1;
@@ -407,8 +551,10 @@ export function applyOrderStage(s: OrderState, ss: SignedOrderStage): OrderState
   return n;
 }
 
-export function replayOrder(terms: OrderTerms, events: SignedOrderEvent[], stages: { after_event: number; stage: SignedOrderStage }[]): OrderState {
-  let s = newOrder(terms);
+export function replayOrder(
+  terms: OrderTerms, events: SignedOrderEvent[], stages: { after_event: number; stage: SignedOrderStage }[], limits: OrderLimits = {},
+): OrderState {
+  let s = newOrder(terms, limits);
   const pending = [...stages].sort((a, b) => a.stage.instruction.seq - b.stage.instruction.seq);
   const flush = () => { while (pending.length && pending[0].after_event === s.event_seq) s = applyOrderStage(s, pending.shift()!.stage); };
   flush();

@@ -11,6 +11,9 @@
 // FROST share, refusing a signing package whose message is not that sighash.
 
 import { frost } from "./tools.ts";
+
+/** Every address in a payout must be on the payee's network (zescrow-frost --network). */
+const payoutNetwork = (to: string) => (to.startsWith("uregtest1") ? "regtest" : to.startsWith("utest1") ? "test" : "main");
 import type { Payment } from "./verdict.ts";
 
 export interface VerifiedOutput {
@@ -38,6 +41,8 @@ export interface PayoutCheck {
   sighash: string;
   /** `alpha` of every spend, hex. */
   alphas: string[];
+  /** Block height after which the transaction can no longer be mined. */
+  expiry_height?: number;
 }
 
 /** What the signer requires of the payout. */
@@ -67,6 +72,7 @@ const policyArgs = (e: Expect) => [
   ...(e.exact ?? []).flatMap((x) => ["--exact", `${x.to}:${x.zat}`]),
   ...(e.change ? ["--change-to-group", e.change.ufvk,
     ...(e.change.exact !== undefined ? ["--change-exact", String(e.change.exact)] : ["--change-min", String(e.change.min ?? 0)])] : []),
+  "--network", payoutNetwork(e.to),
 ];
 
 /**
