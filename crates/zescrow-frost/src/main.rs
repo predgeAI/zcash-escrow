@@ -10,6 +10,8 @@
 
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
+mod disclosure;
+
 use clap::{Parser, Subcommand};
 use eyre::{eyre, Result, WrapErr};
 use rand::thread_rng;
@@ -247,6 +249,51 @@ enum Cmd {
         randomizer: String,
         #[arg(long, num_args = 1..)]
         shares: Vec<PathBuf>,
+    },
+    /// Payer side: write a disclosure package for one Orchard/Ironwood output of a mined
+    /// transaction, so anyone can check its memo, value and payee without a viewing key. The
+    /// package carries that output's ephemeral secret key (esk), which opens that output only.
+    /// esk comes from the proven PCZT the signers kept (--pczt) or, failing that, from the
+    /// escrow UFVK's outgoing viewing keys (--ufvk). The package is verified before it is written.
+    Disclose {
+        /// The mined transaction, raw bytes as hex (see scripts/fetch-raw-tx.sh).
+        #[arg(long)]
+        tx: PathBuf,
+        /// The PCZT the transaction was built from (proven or signed).
+        #[arg(long, conflicts_with = "ufvk", required_unless_present = "ufvk")]
+        pczt: Option<PathBuf>,
+        /// The escrow's UFVK (used locally only, never written to the package).
+        #[arg(long)]
+        ufvk: Option<String>,
+        /// main | test | regtest
+        #[arg(long)]
+        network: String,
+        /// Disclose the output that pays this unified address.
+        #[arg(long)]
+        to: Option<String>,
+        /// orchard | ironwood
+        #[arg(long)]
+        pool: Option<String>,
+        /// Action index within the pool's bundle.
+        #[arg(long)]
+        action: Option<usize>,
+        /// Block height the transaction was mined at (informational).
+        #[arg(long)]
+        height: Option<u32>,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Anyone: check a disclosure package against transaction bytes you fetched yourself. Uses
+    /// no viewing key. Prints the checks and PASS, or FAIL and why (exit status 1).
+    VerifyDisclosure {
+        #[arg(long)]
+        disclosure: PathBuf,
+        /// The transaction, raw bytes as hex, from a node or explorer of your choice.
+        #[arg(long)]
+        tx: PathBuf,
+        /// Optional signed verdict (or stage instruction) JSON whose hash the memo must carry.
+        #[arg(long)]
+        verdict: Option<PathBuf>,
     },
     /// Re-encode a unified address or UFVK for another network (e.g. testnet -> regtest).
     /// `zcash-sign generate` only emits main/test encodings.
@@ -1496,6 +1543,50 @@ fn main() -> Result<()> {
                 .verify(pkg.message(), &sig)
                 .map_err(|e| eyre!("signature does not verify: {e:?}"))?;
             println!("{}", hex::encode(sig.serialize().map_err(|e| eyre!("{e:?}"))?));
+        }
+        Cmd::Disclose { tx, pczt, ufvk, network, to, pool, action, height, out } => {
+            let tx_hex =
+                fs::read_to_string(&tx).wrap_err_with(|| format!("reading {}", tx.display()))?;
+            let pczt_bytes = pczt
+                .as_ref()
+                .map(|p| fs::read(p).wrap_err_with(|| format!("reading {}", p.display())))
+                .transpose()?;
+            let source = match (&pczt_bytes, &ufvk) {
+                (Some(b), _) => disclosure::Source::Pczt(b),
+                (None, Some(u)) => disclosure::Source::Ufvk(u),
+                _ => return Err(eyre!("give --pczt or --ufvk")),
+            };
+            let target = disclosure::Target {
+                network: &network,
+                to: to.as_deref(),
+                pool: pool.as_deref(),
+                action,
+                height,
+            };
+            let d = disclosure::disclose(&tx_hex, &source, &target)?;
+            write_json(&out, &d)?;
+            println!("{}", serde_json::to_string_pretty(&d)?);
+        }
+        Cmd::VerifyDisclosure { disclosure: path, tx, verdict } => {
+            let d: disclosure::Disclosure = read_json(&path)?;
+            let tx_hex =
+                fs::read_to_string(&tx).wrap_err_with(|| format!("reading {}", tx.display()))?;
+            let verdict = verdict
+                .as_ref()
+                .map(|p| fs::read(p).wrap_err_with(|| format!("reading {}", p.display())))
+                .transpose()?;
+            match disclosure::verify(&d, &tx_hex, verdict.as_deref()) {
+                Ok(v) => println!("{}", serde_json::to_string_pretty(&v)?),
+                Err(e) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(
+                            &serde_json::json!({ "result": "FAIL", "reason": e.to_string() })
+                        )?
+                    );
+                    std::process::exit(1);
+                }
+            }
         }
         Cmd::Reencode { value, network } => {
             use zcash_address::unified::{Address, Encoding, Ufvk};

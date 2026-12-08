@@ -529,6 +529,53 @@ cd app && CONFIRM_MAINNET=zcash npm run mainnet      # or: npm run mainnet -- B
 to the seller that its verdict did not name; buyer + arbiter co-signed the refund
 (tx `50407885adf3b688f30d3a2e8d020297f1adb775dc9b5e2be9e6d50c61fcd5f2`, height 3568807).
 
+## Verifying a payout memo without the viewing key
+
+A payout's memo (`zescrow verdict <hash>` or `zescrow stage <hash>`) is encrypted to the payee, so
+normally only the payee or a holder of the escrow's viewing key can read it. To show anyone that one
+payout carries a given verdict, the payer publishes a disclosure package for that single output:
+txid (+ height), pool (`orchard` | `ironwood`), action index, payee address, the output's ephemeral
+secret key `esk`, its note commitment `cmx`, the memo text and the value. The verifier derives the
+note key from `esk` and the payee's `pk_d`, decrypts that one note ciphertext, and checks the note
+against `epk` and `cmx` in the transaction. `esk` is fresh per output: it opens no other output and
+gives no viewing or spending capability (the verifier learns that note's plaintext but not its
+nullifier, so cannot see when the payee spends it).
+
+Verifier, with no key of any kind (fetch the transaction from any node or explorer you trust; the
+txid of the bytes is checked, so the source cannot substitute another transaction):
+
+```bash
+cd crates/zescrow-frost && cargo build --release && cd ../..
+ZF=crates/zescrow-frost/target/release/zescrow-frost
+scripts/fetch-raw-tx.sh 2badd9bc151c7d226ff31c459093edf3aaae5a554bda768fd80cc091d792663a /tmp/tx.hex   # lightwalletd GetTransaction; 3rd arg = host:port, default zec.rocks:443
+$ZF verify-disclosure --disclosure docs/disclosure-example/refund-2badd9bc.disclosure.json --tx /tmp/tx.hex \
+  --verdict docs/disclosure-example/RHB-1796097675-stage-2-refund.json   # optional: the memo must carry this file's hash
+```
+
+It prints each check and `"result": "PASS"`, or `"result": "FAIL"` with the reason (exit status 1).
+Any explorer's raw hex works too, e.g.
+`curl -s https://api.blockchair.com/zcash/raw/transaction/<txid> | jq -r '.data[].raw_transaction'`.
+
+Payer (a signer that kept the proven PCZT of the payout, or holds the escrow UFVK):
+
+```bash
+$ZF disclose --tx /tmp/tx.hex --pczt <stage>.proven.pczt --network main --to <payee unified address> \
+  --height <height> --out payout.disclosure.json
+# or, without the PCZT: --ufvk <escrow UFVK> (recovers esk from out_ciphertext with the escrow's OVK)
+```
+
+`disclose` reads `esk` from the PCZT's note fields (`rseed`, `rho`; bound to `cmx`), matching the
+PCZT's outputs to the mined transaction by `cmx`, or from the escrow OVK's `out_ciphertext`. It
+runs the verifier's checks on the package before writing it. The UFVK is used locally only and
+never written. Pick the output with `--to`, or with `--pool` and `--action`.
+
+`docs/disclosure-example/` is the real one: the 1 Dec mainnet rehearsal refund (RHB, tx `2badd9bc…`,
+height 3,629,842, 176,705 zat to the client, Ironwood action 1, memo
+`zescrow stage ed0c4cec528f4aaa947d2b4bbe804c17`, the hash of the policy-signed refund instruction
+issued after the arbiter's `refund_buyer` decision). The transaction bytes were fetched from
+zec.rocks, na/eu.zec.rocks, zcash.mysideoftheweb.com and Blockchair; all were identical.
+`verify.json` is the verifier's output.
+
 ## Roadmap (proposed ZCG grant, $15,000)
 
 Estimates assume one developer and include review cycles with the FROST maintainers. Each
@@ -561,7 +608,9 @@ app/src/marketplace.ts marketplace mode on a real escrow: staged payouts with ch
 docs/marketplace-mode.md  requirements mapping, trust model, formats
 app/src/cli.ts         demo + verify; app/src/server.ts + app/ui: demo UI
 scripts/          build-deps.sh (pinned upstream tools), chain-up.sh, zcash-sign-nu7.patch (testnet signing),
-                  zcash-devtool-payment-uri.patch (multi-output PCZTs for the marketplace fee)
+                  zcash-devtool-payment-uri.patch (multi-output PCZTs for the marketplace fee),
+                  fetch-raw-tx.sh (raw transaction from any lightwalletd, for verify-disclosure)
+docs/disclosure-example/  a mainnet payout disclosure package, the raw tx and the verifier's output
 ```
 
 License: MIT.

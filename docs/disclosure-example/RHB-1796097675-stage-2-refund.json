@@ -1,0 +1,81 @@
+{
+  "instruction": {
+    "schema": "predge.zescrow.verdict/3",
+    "kind": "stage",
+    "order_schema": "predge.zescrow.milestone-order/1",
+    "deal_id": "RHB-1796097675",
+    "terms_sha256": "cfbf3185bb1e5c1989f09eda8a5cee656b8b2cf0fe015a77f7c1054b8ed136d5",
+    "escrow_address": "u1f8djnq4rs7kmgsemqa9qvlmc7unys052dr9wmvmtcpnw0hfj9nx49vrcrn0u90jvmhdyylf8ev0qva9fz2gnsh2klasfmpauwg5wn6ej",
+    "group_ak": "deb80e139b0fbc107f0bd8c266b989bf5d2d2dc9dbdd28da7c82c30f7219ea09",
+    "stage_id": "RHB-1796097675/2-refund",
+    "seq": 2,
+    "stage": "refund",
+    "transition": {
+      "event": "refunded",
+      "shares": [
+        "acceptance"
+      ],
+      "from": {
+        "acceptance": "locked"
+      },
+      "to": "refunded"
+    },
+    "state_sha256": "fc4e566433dbee2bb2e78eb6fc9f26c4d7048f29634149bfdc97941b2a6ffbf2",
+    "fiat_usd_cents": 150,
+    "quote": {
+      "quote": {
+        "schema": "predge.zescrow.quote/1",
+        "pair": "ZEC/USD",
+        "price_micros": 848870000,
+        "sources": [
+          {
+            "name": "kraken",
+            "price_micros": 848870000
+          },
+          {
+            "name": "coinbase",
+            "price_micros": 848820000
+          },
+          {
+            "name": "binance",
+            "price_micros": 849410000
+          }
+        ],
+        "method": "median",
+        "issued_at": "2026-12-01T04:12:08.607Z",
+        "signer_pubkey": "e3d40d26c628228e0aa56bf515aa9e309be7a7cb425b7f7b567d8c0968dbf73e"
+      },
+      "signature": "50af6638ec586e664ea4e764c36d9db40d66bcf5dd17cacdb6a610193e1c0f694c43c8a52d202eb1cb8a22822ee4fd1cec489834c240fdfcf90efdc43bde9504"
+    },
+    "due_zat": 176705,
+    "tranche_zat": 176770,
+    "recipient": {
+      "party": "buyer",
+      "address": "u1k5ghdvwa530qnqgz7q35hqgg9t6x4lpryfss6xhv3dal0gfp7hrmnyzyt85cea2ld8pu3uxwfsd5fpj76q4z6es6gv5xae7ssc598mvs",
+      "source": "order terms"
+    },
+    "payments": [
+      {
+        "to": "u1k5ghdvwa530qnqgz7q35hqgg9t6x4lpryfss6xhv3dal0gfp7hrmnyzyt85cea2ld8pu3uxwfsd5fpj76q4z6es6gv5xae7ssc598mvs",
+        "party": "buyer",
+        "zat": 176705,
+        "purpose": "obligation"
+      },
+      {
+        "to": "u12n9whw09yph339924a7n9ldhh0zkg7a43nqxvttyzl6hfp5ynxtav8lstrrmuw54mvmku2t7xjhpk65y8q63sytkpjy3zee9xqzlakv0",
+        "party": "reserve",
+        "zat": 65,
+        "purpose": "surplus"
+      }
+    ],
+    "reserve_topup": null,
+    "escrow_before_zat": 191770,
+    "network_fee_zat": 15000,
+    "change": null,
+    "memo": "zescrow stage ed0c4cec528f4aaa947d2b4bbe804c17",
+    "issuer": "policy",
+    "issuer_pubkey": "cd9bacbb6a08900ae89c0af7dd06a635bec169f42decab6227f91521419d4c70",
+    "issued_at": "2026-12-01T04:12:08.612Z"
+  },
+  "signature": "378770002ebd7f573e92a2ab41fd19e243247ce67f01cef77eea8e04883e1d3032ef0734a79c82cc570789704fb95cbc44ee736eba0eb76f553410d039dff805"
+}

@@ -1,0 +1,23 @@
+{
+  "result": "PASS",
+  "txid": "2badd9bc151c7d226ff31c459093edf3aaae5a554bda768fd80cc091d792663a",
+  "pool": "ironwood",
+  "action_index": 1,
+  "cmx": "6c436870d8ecf19d69a4387ea2ecf7d00c437e7ccd128efa0aaff0be11900f18",
+  "value": 176705,
+  "receiver": "a86e0fad1ac0509555c6cf8200334bfeac6e0be5595c852977c58798634d7212fedcb0a865905024e94e34",
+  "payee": "u1k5ghdvwa530qnqgz7q35hqgg9t6x4lpryfss6xhv3dal0gfp7hrmnyzyt85cea2ld8pu3uxwfsd5fpj76q4z6es6gv5xae7ssc598mvs",
+  "memo": "zescrow stage ed0c4cec528f4aaa947d2b4bbe804c17",
+  "memo_hash_of": "ed0c4cec528f4aaa947d2b4bbe804c17e41a19c2fd6dd6dfc310306cf3a73e19",
+  "checks": [
+    "payee is a main unified address with an Orchard receiver",
+    "txid of the transaction bytes equals the disclosed txid",
+    "ironwood action 1 carries the disclosed cmx",
+    "note ciphertext decrypts with KA(esk, pk_d of the payee); esk matches the note's rseed and rho; epk matches",
+    "recovered note's commitment equals the action's cmx",
+    "note pays the payee's Orchard receiver",
+    "note value is 176705 zat",
+    "memo equals the disclosed memo",
+    "memo carries the hash of the given verdict/stage file (ed0c4cec528f4aaa947d2b4bbe804c17e41a19c2fd6dd6dfc310306cf3a73e19)"
+  ]
+}
