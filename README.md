@@ -1,8 +1,10 @@
 # Shielded 2-of-3 escrow for P2P commerce on Zcash
 
-> **Trusted-dealer testnet demo.** Key shares come from a trusted dealer, signer messages go
-> through a stub local relay, and the arbiter is run by Predge. Every party, the arbiter
-> included, holds the escrow's full viewing key. Not for real funds.
+> **Status, 8 Dec 2026.** The basic demo below uses a trusted dealer and a stub relay and is
+> testnet only. Milestone orders (`zescrow order`, DKG keys, signing on separate machines) also
+> run on mainnet: one internal rehearsal on 1 Dec 2026, every role played by Predge and every
+> payee our own wallet (txids in [Mainnet](#mainnet) and the milestone section). No merchant
+> order has run on mainnet yet. Not audited; mainnet orders are capped at $200.
 
 A buyer pays into a shielded address that nobody controls alone. The buyer, the seller and a
 neutral arbiter each hold one FROST share of that address's spend key. Any two can pay out:
@@ -21,7 +23,8 @@ The arbiter in this repo is Predge. The protocol does not depend on that: the pa
 choose any arbiter that runs the same verdict-and-co-sign service.
 
 Status: working MVP on a private regtest chain and on the public Zcash testnet (three payments
-and the arbiter's refusal, run on testnet on 31.10.2026). **Do not use with real funds.**
+and the arbiter's refusal, run on testnet on 31.10.2026), plus an internal mainnet rehearsal of
+milestone orders on 1 Dec 2026. **Not audited. Do not use the trusted-dealer demo with real funds.**
 
 ## What works today (verified by running it)
 
