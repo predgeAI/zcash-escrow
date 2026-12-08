@@ -4,6 +4,14 @@
 
 ### Added
 
+- Payout disclosure: `zescrow-frost disclose` writes a package for one Orchard/Ironwood output of a
+  mined transaction (txid, height, pool, action index, payee, that output's `esk`, `cmx`, memo,
+  value); `zescrow-frost verify-disclosure` checks it against raw transaction bytes the verifier
+  fetched itself (txid, `cmx`, decryption with `esk` + payee `pk_d`, note commitment, value, memo,
+  optionally the hash of a signed verdict or stage file) with no viewing key. `esk` comes from the
+  kept proven PCZT (`rseed`, `rho`) or from the escrow OVK (`out_ciphertext`).
+  `scripts/fetch-raw-tx.sh` fetches raw bytes from any lightwalletd. Worked example on the mainnet
+  rehearsal refund tx `2badd9bc…` in `docs/disclosure-example/`. Promised on the Zcash forum (t/59212).
 - First mainnet run of the three-party order flow (internal rehearsal, 1 Dec 2026, our own funds):
   RHA (preview + acceptance) and RHB (preview, dispute, arbiter + policy refund);
   `scripts/op-mainnet-rehearsal.sh`.

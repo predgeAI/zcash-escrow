@@ -1,0 +1,38 @@
+{
+  "verdict": {
+    "schema": "predge.zescrow.verdict/1",
+    "job_id": "B-mwexqwqo",
+    "escrow_address": "u1c3gg0v6e28kd0dm5nwd2sfh4lkuaa9p3ypm2ppva5069ayv278xxqea49qtqh4rc3lunu2mzk228ly0hsqhuyuz554pswhc5qv2m43r6",
+    "group_ak": "3129cc57b336873f91d989ecb80e5c45d7128f69480e1c60e318366ef52df23b",
+    "terms_sha256": "0b62c8e6b9ebc728b5ffef8dc20576bf4808bdc42ce42630490e75b0a2e1eb0f",
+    "decision": "refund_buyer",
+    "reasons": [
+      "no delivered file matches the item hash the seller committed to in the terms"
+    ],
+    "evidence": [
+      {
+        "party": "buyer",
+        "kind": "complaint",
+        "note": "deadline passed, nothing delivered",
+        "sha256": "d8504cae06c7dc2e2efdf4ea4b799b9a6e454be860c49e4e6aaee6b31e818298",
+        "submitted_at": "2026-11-13T12:17:29.561Z"
+      },
+      {
+        "party": "seller",
+        "kind": "delivery",
+        "note": "sent a draft",
+        "sha256": "a52e92c3d3b3797bbe68fd366029bbf9bcbaee84b36591a8b0d0b9ed6fab24f8",
+        "submitted_at": "2026-11-13T12:17:29.562Z"
+      }
+    ],
+    "payout": {
+      "to": "u1k5ghdvwa530qnqgz7q35hqgg9t6x4lpryfss6xhv3dal0gfp7hrmnyzyt85cea2ld8pu3uxwfsd5fpj76q4z6es6gv5xae7ssc598mvs",
+      "party": "buyer",
+      "min_amount_zat": 1980000
+    },
+    "cosigner_with": "buyer",
+    "issued_at": "2026-11-13T12:17:29.567Z",
+    "arbiter_pubkey": "92575d95e82ed1fe91cbac878f0b7d37907e2c88220004008010c7e6f654a233"
+  },
+  "signature": "5539ad5ebff4eef9bbe06b2dc9d315f7db1bc808762602f4c7b36432927a931c57d8b99f62fe655e23c71577fc6ed12d20645e980ea3ded3eb765fdacac06108"
+}

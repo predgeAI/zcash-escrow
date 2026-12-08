@@ -1,0 +1,13 @@
+{
+  "schema": "zescrow.payout-disclosure/1",
+  "network": "main",
+  "txid": "2badd9bc151c7d226ff31c459093edf3aaae5a554bda768fd80cc091d792663a",
+  "height": 3629842,
+  "pool": "ironwood",
+  "action_index": 1,
+  "payee": "u1k5ghdvwa530qnqgz7q35hqgg9t6x4lpryfss6xhv3dal0gfp7hrmnyzyt85cea2ld8pu3uxwfsd5fpj76q4z6es6gv5xae7ssc598mvs",
+  "esk": "36f87c9d57b28b8ac67d187eaff6bf900adb77fc427bfbe55923fc9b6640de38",
+  "cmx": "6c436870d8ecf19d69a4387ea2ecf7d00c437e7ccd128efa0aaff0be11900f18",
+  "memo": "zescrow stage ed0c4cec528f4aaa947d2b4bbe804c17",
+  "value": 176705
+}
