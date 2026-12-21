@@ -120,7 +120,7 @@ zescrow-frost verify-disclosure --disclosure refund-2badd9bc.disclosure.json --t
 
 ## Open for v2
 
-- Evidence-anchor fields and the bound-note variant, from the Shielded Evidence proposal.
+- Evidence-anchor fields and the bound-note variant, from the Shielded Evidence proposal: see [evidence-anchor-v2.md](evidence-anchor-v2.md) (proposal under discussion).
 - Sapling outputs.
 - Binary memos (today only text memos are accepted).
 - Several outputs of one transaction in one package.
