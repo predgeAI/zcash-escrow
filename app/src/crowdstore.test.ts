@@ -48,7 +48,7 @@ function converted(): CsState {
   assert.equal(s.principal_zat, 5_000_000);
   const c = stage(s, "convert_to_fiat");
   assert.deepEqual(c.ss.instruction.payments.map((p) => [p.party, p.to, p.zat]), [["exchange", "u-exchange", 5_000_000]]);
-  assert.equal(c.ss.instruction.change?.zat, CS_NETWORK_FEE_BUDGET_ZAT - 10_000);
+  assert.equal(c.ss.instruction.change?.zat, CS_NETWORK_FEE_BUDGET_ZAT - 2_000);
   s = c.next;
   assert.equal(s.money, "at_exchange");
   s = ev(s, { type: "converted_to_fiat", zat_sold: 5_000_000, usd_cents_executed: 1_996, quote: q.quote(399_500_000), exchange_ref: "SELL-1" });
@@ -77,8 +77,8 @@ test("normal order: convert to fiat, back at a higher price, one payout of selle
   assert.equal(s.fiat_held_cents, 0);
   const p = stage(s, "payout");
   assert.deepEqual(p.ss.instruction.payments.map((x) => [x.party, x.zat]),
-    [["seller", 4_523_808], ["buyer", 190_476], ["crowdstore_fee", 47_620], ["crowdstore_ops", 5_000]]);
-  assert.equal(p.ss.instruction.network_fee_zat, 25_000);
+    [["seller", 4_523_808], ["buyer", 190_476], ["crowdstore_fee", 47_620], ["crowdstore_ops", 1_000]]);
+  assert.equal(p.ss.instruction.network_fee_zat, 5_000);
   assert.equal(p.next.status, "closed");
   assert.equal(p.next.escrow_zat, 0);
   assert.throws(() => checkCsStage(p.next, p.ss), /replay|closed/);
@@ -128,7 +128,7 @@ test("dispute decided by rules over reputation: refund at a lower price returns 
   assert.throws(() => planCsStage(s, { stage: "payout" }), /only the refund stage/);
   const r = stage(s, "refund");
   // ZEC fell 5%: the buyer gets $20.00 worth, 5,263,157 zat, more than the 5,000,000 deposited.
-  assert.deepEqual(r.ss.instruction.payments.map((x) => [x.party, x.zat]), [["buyer", 5_263_157], ["crowdstore_ops", 15_000]]);
+  assert.deepEqual(r.ss.instruction.payments.map((x) => [x.party, x.zat]), [["buyer", 5_263_157], ["crowdstore_ops", 3_000]]);
   assert.equal(r.next.status, "closed");
   assert.deepEqual(r.next.shares, { seller: "refunded", reward: "refunded", fee: "refunded" });
 });

@@ -11,14 +11,17 @@ import { resolve } from "node:path";
 
 export const ROOT = resolve(import.meta.dirname, "../..");
 export const DEPS = process.env.ZESCROW_DEPS ?? resolve(ROOT, "../predge-zcash-escrow-deps");
+// The private regtest chain (chain/) stops at NU6.3 and its Zaino 0.10.2 cannot answer the NU8
+// wallet's address queries, so regtest keeps the older wallet and signing builds. Testnet and
+// mainnet run NU8 and need the builds on the NU8 crates: the consensus branch id is in every sighash.
+const NU8 = process.env.ZESCROW_NETWORK === "test" || process.env.ZESCROW_NETWORK === "main" ? "-nu8" : "";
 export const BIN = {
-  devtool: process.env.ZCASH_DEVTOOL ?? `${DEPS}/zcash-devtool/target/release/zcash-devtool`,
+  devtool: process.env.ZCASH_DEVTOOL ?? `${DEPS}/zcash-devtool${NU8}/target/release/zcash-devtool`,
+  // `generate` always uses the unpatched pinned build: released orchard has no FROST viewing-key
+  // constructor, and keys and addresses do not depend on the branch.
   zcashSign: process.env.ZCASH_SIGN ?? `${DEPS}/frost-tools/target/release/zcash-sign`,
-  // `zcash-sign sign` must know the chain's consensus branch id. The pinned build stops at NU6.3,
-  // which is enough for regtest; testnet runs NU7, so sign there with the NU7 build
-  // (scripts/build-deps.sh --testnet). `generate` always uses the pinned build.
   zcashSignPczt: process.env.ZCASH_SIGN_PCZT ??
-    (process.env.ZESCROW_NETWORK === "test" || process.env.ZESCROW_NETWORK === "main" ? `${DEPS}/frost-tools-nu7/target/release/zcash-sign` : process.env.ZCASH_SIGN ?? `${DEPS}/frost-tools/target/release/zcash-sign`),
+    (NU8 ? `${DEPS}/frost-tools-nu8/target/release/zcash-sign` : process.env.ZCASH_SIGN ?? `${DEPS}/frost-tools/target/release/zcash-sign`),
   frost: process.env.ZESCROW_FROST ?? `${ROOT}/crates/zescrow-frost/target/release/zescrow-frost`,
 };
 // ZESCROW_NETWORK=main runs the same code on Zcash mainnet with real ZEC (small amounts only).

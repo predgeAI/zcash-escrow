@@ -18,7 +18,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkPayout, type Expect } from "./payout-check.ts";
 import {
-  DEFAULT_NETWORK_FEE_BUDGET_ZAT, DEFAULT_SPLIT, DEAL_SCHEMA, applyEvent, applyStage, checkStage, fundingZat, newDeal, planStage,
+  DEFAULT_NETWORK_FEE_BUDGET_ZAT, DEFAULT_SPLIT, DEAL_SCHEMA, MARGINAL_FEE_ZAT, applyEvent, applyStage, checkStage, fundingZat, newDeal, planStage,
   replay, signEvent, signStage,
   type DealEvent, type DealState, type DealTerms, type RecipientBinding, type SignedEvent, type SignedStage, type StageKind,
 } from "./deal.ts";
@@ -198,8 +198,8 @@ export async function runStage(id: string, stage: StageKind, quote: SignedQuote,
     // instead of back to the escrow. The signers' `--change-to-group` check refuses it.
     say("  try: build this stage with the remainder sent to the marketplace's own address instead of back to the escrow");
     const bad = buildStagePczt(id, ss, join(jobDir(id), `stage-${ins.seq}-diverted.pczt`),
-      // One more paying output (and the wallet's zero change): the network fee rises by 5,000 zat.
-      [...ins.payments, { to: d.terms.fee_address, party: "marketplace_fee", zat: ins.change.zat - 5_000, purpose: "surplus" }]);
+      // One more paying output (and the wallet's zero change): the network fee rises by one action.
+      [...ins.payments, { to: d.terms.fee_address, party: "marketplace_fee", zat: ins.change.zat - MARGINAL_FEE_ZAT, purpose: "surplus" }]);
     try {
       checkPayout(bad, signerExpect(d, ss, "policy"), d.terms.group_ak);
       throw new Error("policy co-signer accepted a diverted remainder (unexpected)");

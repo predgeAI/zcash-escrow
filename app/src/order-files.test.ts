@@ -127,8 +127,8 @@ test("N1: the terms' event keys must be the keys that signed the DKG round-1 fil
 test("N2: a PCZT must expire, soon, and not yet, at the signer's own tip", () => {
   assert.throws(() => checkExpiry(0, 100), /no expiry height/);
   assert.throws(() => checkExpiry(100, 100), /expired/);
-  assert.throws(() => checkExpiry(201, 100), /more than 100 blocks/);
-  checkExpiry(140, 100);
+  assert.throws(() => checkExpiry(301, 100), /more than 200 blocks/);
+  checkExpiry(220, 100);
 });
 
 test("M4: the ledger update runs under an exclusive lock", () => {

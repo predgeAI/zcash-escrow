@@ -30,7 +30,7 @@
 
 import { checkQuote, zatForFiat, type QuotePolicy, type SignedQuote } from "./pricelock.ts";
 import { canonical, sha256, signCanonical, verifyCanonical, type ArbiterKey } from "./verdict.ts";
-import { STAGE_SCHEMA, zip317Fee } from "./deal.ts";
+import { MARGINAL_FEE_ZAT, STAGE_SCHEMA, zip317Fee } from "./deal.ts";
 
 export const CS_SCHEMA = "predge.zescrow.crowdstore-order/1";
 export const CS_EVENT_SCHEMA = "predge.zescrow.crowdstore-event/1";
@@ -42,7 +42,7 @@ export type ShareName = "seller" | "reward" | "fee";
 export const SHARES: ShareName[] = ["seller", "reward", "fee"];
 
 /** Convert (1 payment + change) and one final stage with up to 4 payments + devtool's zero change. */
-export const CS_NETWORK_FEE_BUDGET_ZAT = zip317Fee(2) + zip317Fee(5) + 5_000;
+export const CS_NETWORK_FEE_BUDGET_ZAT = zip317Fee(2) + zip317Fee(5) + MARGINAL_FEE_ZAT;
 
 export interface DisputeRules {
   version: typeof RULES_VERSION;

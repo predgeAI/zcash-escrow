@@ -54,7 +54,7 @@ class Deal {
   }
   fund(price = 40, zat?: number) {
     const q = quote(price, this.min + 1);
-    return this.ev({ type: "funded", funded_zat: zat ?? 5_045_000, quote: q, paid_at: q.quote.issued_at });
+    return this.ev({ type: "funded", funded_zat: zat ?? 5_009_000, quote: q, paid_at: q.quote.issued_at });
   }
   plan(stage: StageKind, price: number, recipient?: RecipientBinding) {
     return planStage(this.s, { stage, quote: quote(price, this.min), recipient, at: at(this.min) });
@@ -83,14 +83,14 @@ test("fiat terms: 9500/400/100 bps of the fiat amount and of the ZEC principal a
   assert.deepEqual(d.s.fiat_cents, { seller: 190, reward: 8, fee: 2 });
   assert.equal(d.s.principal_zat, 5_000_000);
   assert.deepEqual(d.s.tranche_zat, { seller: 4_750_000, reward: 200_000, fee: 50_000 });
-  assert.equal(d.s.escrow_zat, 5_045_000);
+  assert.equal(d.s.escrow_zat, 5_009_000);
   assert.deepEqual(splitAmount(101, DEFAULT_SPLIT), { seller: 95, reward: 4, fee: 2 });
 });
 
 test("funding must be exactly principal + network fee budget, at a fresh quote from the terms' quote key", () => {
-  throwsIllegal(() => new Deal().fund(40, 5_000_000), /expected 5045000/);
+  throwsIllegal(() => new Deal().fund(40, 5_000_000), /expected 5009000/);
   const d = new Deal();
-  const fund = (q: ReturnType<typeof quote>, paidAt: Date) => ({ type: "funded" as const, funded_zat: 5_045_000, quote: q, paid_at: paidAt.toISOString() });
+  const fund = (q: ReturnType<typeof quote>, paidAt: Date) => ({ type: "funded" as const, funded_zat: 5_009_000, quote: q, paid_at: paidAt.toISOString() });
   throwsIllegal(() => d.ev(fund(quote(40, 0, OTHER), at(0))), /key the deal terms do not name/);
   throwsIllegal(() => new Deal().ev(fund(quote(40, -60), at(0))), /older than the 900 s/);
   // Confirmations may take longer than a quote lives: freshness is judged when the buyer paid.
@@ -113,11 +113,11 @@ test("CrowdStore path: seller 95% (ZEC up), negative review after payout, reward
   // ZEC rose 10%: the seller gets $1.90 worth, the rest of its tranche goes to the reserve.
   const s1 = d.stage("seller_payout", 44, seller);
   assert.deepEqual(pays(s1.ins), [["seller", 4_318_181], ["reserve", 431_819]]);
-  assert.equal(s1.ins.network_fee_zat, 15_000);
-  assert.deepEqual(s1.ins.change, { to: "escrow-internal", zat: 280_000 });
+  assert.equal(s1.ins.network_fee_zat, 3_000);
+  assert.deepEqual(s1.ins.change, { to: "escrow-internal", zat: 256_000 });
   assert.equal(s1.ins.reserve_topup, null);
   assert.deepEqual(s1.expect, {
-    to: SELLER, min: 4_318_181, max: 4_318_181, memo: s1.ins.memo, exact: [{ to: RESERVE, zat: 431_819 }], change: { ufvk: UFVK, exact: 280_000 },
+    to: SELLER, min: 4_318_181, max: 4_318_181, memo: s1.ins.memo, exact: [{ to: RESERVE, zat: 431_819 }], change: { ufvk: UFVK, exact: 256_000 },
   });
   assert.equal(d.s.shares.seller, "paid");
   assert.equal(d.s.shares.fee, "payable");
@@ -132,13 +132,13 @@ test("CrowdStore path: seller 95% (ZEC up), negative review after payout, reward
   assert.deepEqual(pays(s2.ins), [["buyer", 200_000]]);
   assert.equal(s2.ins.due_zat, 210_526);
   assert.deepEqual(s2.ins.reserve_topup, { to: BUYER, party: "buyer", zat: 10_526 });
-  assert.equal(s2.ins.network_fee_zat, 10_000);
-  assert.deepEqual(s2.ins.change, { to: "escrow-internal", zat: 70_000 });
+  assert.equal(s2.ins.network_fee_zat, 2_000);
+  assert.deepEqual(s2.ins.change, { to: "escrow-internal", zat: 54_000 });
 
   // The fee empties the escrow: unused network fee budget goes to the reserve, no change.
   const s3 = d.stage("fee_payout", 40);
-  assert.deepEqual(pays(s3.ins), [["marketplace_fee", 50_000], ["reserve", 5_000]]);
-  assert.equal(s3.ins.network_fee_zat, 15_000);
+  assert.deepEqual(pays(s3.ins), [["marketplace_fee", 50_000], ["reserve", 1_000]]);
+  assert.equal(s3.ins.network_fee_zat, 3_000);
   assert.equal(s3.ins.change, null);
   assert.equal(s3.expect.change, undefined);
   assert.equal(d.s.escrow_zat, 0);
@@ -192,7 +192,7 @@ test("full refund: 100% of the fiat value at the refund quote, fee not kept, esc
   assert.deepEqual(r.ins.transition.shares, ["seller", "reward", "fee"]);
   assert.equal(r.ins.fiat_usd_cents, 200);
   assert.equal(r.ins.due_zat, 6_250_000);
-  assert.deepEqual(pays(r.ins), [["buyer", 5_000_000], ["reserve", 30_000]]);
+  assert.deepEqual(pays(r.ins), [["buyer", 5_000_000], ["reserve", 6_000]]);
   assert.deepEqual(r.ins.reserve_topup, { to: BUYER, party: "buyer", zat: 1_250_000 });
   assert.equal(r.ins.change, null);
   assert.deepEqual(d.s.shares, { seller: "refunded", reward: "refunded", fee: "waived" });
@@ -202,7 +202,7 @@ test("full refund: 100% of the fiat value at the refund quote, fee not kept, esc
   const u = new Deal();
   u.fund(40);
   const ru = u.stage("refund", 50, buyer);
-  assert.deepEqual(pays(ru.ins), [["buyer", 4_000_000], ["reserve", 1_030_000]]);
+  assert.deepEqual(pays(ru.ins), [["buyer", 4_000_000], ["reserve", 1_006_000]]);
   assert.equal(ru.ins.reserve_topup, null);
 });
 
@@ -219,7 +219,7 @@ test("refund after the seller is paid needs an arbiter decision, and returns onl
   const r = d.stage("refund", 40, buyer);
   assert.deepEqual(r.ins.transition.shares, ["reward", "fee"]);
   assert.equal(r.ins.fiat_usd_cents, 10);
-  assert.deepEqual(pays(r.ins), [["buyer", 250_000], ["reserve", 20_000]]);
+  assert.deepEqual(pays(r.ins), [["buyer", 250_000], ["reserve", 4_000]]);
   assert.equal(d.s.shares.seller, "paid");
   assert.equal(d.s.status, "closed");
 });

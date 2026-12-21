@@ -11,6 +11,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { MARGINAL_FEE_ZAT, zip317Fee } from "./deal.ts";
 import { checkPayout, expectFromPayments, signPayout, type Expect } from "./payout-check.ts";
 import { BIN, LIGHTWALLETD, MAINNET, NET, NETWORK, ROOT, TESTNET, devtool, frost, mine, rpc, say, zcashSign } from "./tools.ts";
 import {
@@ -26,7 +27,7 @@ const HEIGHTS = join(ROOT, "chain/activation-heights.toml");
 const COMPOSE = join(ROOT, "chain/compose.yaml");
 // FEE_ALLOWANCE_ZAT (verdict.ts) is funding headroom and the bound on the winner's payout. The fee
 // itself is not taken on trust: every signer requires it to be exactly the ZIP 317 conventional
-// fee (5,000 zat x max(2, actions)).
+// fee (1,000 zat x max(2, actions) on NU8, 5,000 before it).
 
 // Share holders. P2P escrows: buyer, seller, arbiter. Marketplace mode (marketplace.ts): the
 // marketplace operator, the policy co-signer and the arbiter. CrowdStore mode (crowdstore-run.ts):
@@ -87,7 +88,7 @@ export function minedHeight(dir: string, txid: string): number | undefined {
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Testnet: no mining, so poll the light wallet until `done` holds (blocks are ~75 s apart). */
+/** Testnet: no mining, so poll the light wallet until `done` holds (blocks are ~25 s apart). */
 export async function waitChain(what: string, done: () => { ok: boolean; tip: number }, minutes = 90) {
   const until = Date.now() + minutes * 60_000;
   let shown = 0;
@@ -392,7 +393,7 @@ function createSplitPczt(w: string, payments: Payment[], memo: string, out: stri
   const total = balance(w).total;
   const fixed = payments.slice(1).reduce((s, p) => s + p.min_amount_zat, 0);
   let last: unknown;
-  for (let fee = 10_000; fee <= FEE_ALLOWANCE_ZAT; fee += 5_000) {
+  for (let fee = zip317Fee(2); fee <= FEE_ALLOWANCE_ZAT; fee += MARGINAL_FEE_ZAT) {
     const uri = zip321Uri([
       { to: payments[0].to, amount_zat: total - fixed - fee, memo },
       ...payments.slice(1).map((p) => ({ to: p.to, amount_zat: p.min_amount_zat, memo: `${memo} ${p.party} fee` })),

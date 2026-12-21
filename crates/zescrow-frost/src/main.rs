@@ -154,6 +154,12 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Print what a PCZT is for, without checking it: transaction version, consensus branch id
+    /// (`42e13092` is NU8) and expiry height. A network accepts only its current branch id.
+    PcztInfo {
+        #[arg(long)]
+        pczt: PathBuf,
+    },
     /// Signer check, without signing: parse the PCZT once, open every Orchard/Ironwood output
     /// against its note commitment and its note ciphertext, check the fee and the payout policy,
     /// and print the verified outputs, fee and sighash as JSON. Fails if any check fails.
@@ -819,6 +825,19 @@ fn orchard_receiver(ua: &str) -> Result<[u8; 43]> {
         .ok_or_else(|| eyre!("unified address has no Orchard receiver"))
 }
 
+/// The network a unified address is for, as the type the `pczt` Signer role takes.
+fn address_network(ua: &str) -> Result<zcash_protocol_v12::consensus::NetworkType> {
+    use zcash_address::unified::{Address, Encoding};
+    use zcash_protocol::consensus::NetworkType as N;
+    use zcash_protocol_v12::consensus::NetworkType;
+    let (net, _) = Address::decode(ua.trim()).map_err(|e| eyre!("not a unified address: {e}"))?;
+    Ok(match net {
+        N::Main => NetworkType::Main,
+        N::Test => NetworkType::Test,
+        N::Regtest => NetworkType::Regtest,
+    })
+}
+
 /// One shielded output, as recovered from its note commitment (not from PCZT labels).
 #[derive(Serialize, Debug)]
 struct VerifiedOutput {
@@ -840,6 +859,8 @@ struct VerifiedOutput {
 
 /// What the signer requires of a payout before it releases a share.
 struct Policy {
+    /// Network of the agreed payee's address; the PCZT must be for the same one.
+    network: zcash_protocol_v12::consensus::NetworkType,
     /// Orchard receiver of the agreed payee.
     to: [u8; 43],
     /// At least this much must reach `to`.
@@ -929,6 +950,8 @@ struct Checked {
     outputs: Vec<VerifiedOutput>,
     fee: u64,
     actions: u64,
+    /// Consensus branch id the transaction commits to, hex (`42e13092` is NU8).
+    consensus_branch_id: String,
     /// Shielded sighash, hex, computed by the `pczt` Signer role from this PCZT.
     sighash: String,
     /// `alpha` of every real (non-zero-value) spend, hex: the spends the FROST group signs.
@@ -937,13 +960,28 @@ struct Checked {
     expiry_height: u32,
 }
 
-/// ZIP 317: marginal fee per logical action, and the grace number of actions.
-const MARGINAL_FEE: u64 = 5_000;
+/// ZIP 317's grace number of actions.
 const GRACE_ACTIONS: u64 = 2;
 
+/// ZIP 317 marginal fee per logical action for a transaction on consensus branch `branch_id`.
+///
+/// NU8 transactions pay 1,000 zat (ZIP 317 revision 2, ZIP 2009). On both public networks the
+/// reduction height is below the NU8 activation height, so the branch id settles it and the signer
+/// needs no chain height. For earlier branches this is the 5,000 zat that the pre-NU8 wallet
+/// builds paid; those transactions can no longer be mined on mainnet or testnet, but regtest
+/// (NU6.3) and the recorded pre-NU8 payouts still use it.
+fn marginal_fee(branch_id: u32) -> u64 {
+    use zcash_protocol_v12::consensus::BranchId;
+    if branch_id == u32::from(BranchId::Nu8) {
+        1_000
+    } else {
+        5_000
+    }
+}
+
 /// ZIP 317 conventional fee for a transaction with `logical_actions` logical actions.
-fn conventional_fee(logical_actions: u64) -> u64 {
-    MARGINAL_FEE * logical_actions.max(GRACE_ACTIONS)
+fn conventional_fee(marginal: u64, logical_actions: u64) -> u64 {
+    marginal * logical_actions.max(GRACE_ACTIONS)
 }
 
 /// The ZIP 302 encoding of a text memo, as `zcash-devtool --memo` writes it.
@@ -1017,7 +1055,7 @@ struct BundleStats {
 /// or Sapling parts are accepted), and the sighash covers it. ZIP 317's fee grows with the
 /// action count, so the count is capped too: a bundle needs at most one action per real spend
 /// plus one per paying output (and the grace minimum); more would be padding that raises the fee.
-fn fee_rule(stats: &[BundleStats]) -> Result<u64> {
+fn fee_rule(stats: &[BundleStats], marginal: u64) -> Result<u64> {
     let fee: i64 = stats.iter().map(|s| s.value_balance).sum();
     let fee = u64::try_from(fee).map_err(|_| {
         eyre!(
@@ -1036,7 +1074,7 @@ fn fee_rule(stats: &[BundleStats]) -> Result<u64> {
         }
     }
     let actions: u64 = stats.iter().map(|s| s.actions).sum();
-    let want = conventional_fee(actions);
+    let want = conventional_fee(marginal, actions);
     if fee != want {
         return Err(eyre!(
             "PCZT pays a fee of {fee} zat, not the ZIP 317 conventional fee of {want} zat for {actions} actions"
@@ -1048,7 +1086,7 @@ fn fee_rule(stats: &[BundleStats]) -> Result<u64> {
 /// Parse a PCZT once and check everything the signer relies on, from those same bytes:
 ///
 /// - every Orchard and Ironwood output opens against its `cmx` (recipient, value, rseed,
-///   rho = the action's spend nullifier); none is skipped and the `user_address` label is ignored;
+///   rho = the action's spend nullifier); none is skipped and the `user_address` label never decides who is paid;
 /// - every output that carries value has a note ciphertext that opens, so the payee's wallet
 ///   will see the note, and an output to the payee carries the expected memo when one is given;
 /// - the fee (the bundles' value balance) is exactly the ZIP 317 conventional fee for the
@@ -1059,6 +1097,15 @@ fn check_pczt(pczt_bytes: &[u8], policy: &Policy) -> Result<Checked> {
     use ff::PrimeField;
     use pczt::roles::verifier::{OrchardError, Verifier};
     let pczt = pczt::Pczt::parse(pczt_bytes).map_err(|e| eyre!("cannot parse PCZT: {e:?}"))?;
+    // V7 (NU8) adds an explicit fee, ZIP 233 burns and post-quantum outputs, none of which the
+    // checks below read. V5 and V6 stay valid after NU8.
+    let tx_version = *pczt.global().tx_version();
+    if !matches!(tx_version, 5 | 6) {
+        return Err(eyre!(
+            "PCZT is a version {tx_version} transaction; this signer accepts 5 and 6"
+        ));
+    }
+    let branch_id = *pczt.global().consensus_branch_id();
     if !pczt.transparent().inputs().is_empty() || !pczt.transparent().outputs().is_empty() {
         return Err(eyre!(
             "PCZT has transparent inputs or outputs, which this signer does not accept"
@@ -1153,13 +1200,14 @@ fn check_pczt(pczt_bytes: &[u8], policy: &Policy) -> Result<Checked> {
         e => eyre!("{e:?}"),
     };
     let pczt = Verifier::new(pczt)
+        .map_err(|e| eyre!("invalid PCZT: {e:?}"))?
         .with_orchard(|b| check("orchard", b))
         .map_err(show)?
         .with_ironwood(|b| check("ironwood", b))
         .map_err(show)?
         .finish();
 
-    let fee = fee_rule(&stats)?;
+    let fee = fee_rule(&stats, marginal_fee(branch_id))?;
     let actions: u64 = stats.iter().map(|s| s.actions).sum();
 
     // Payout policy, on the verified outputs. Exact payments first, so a missing or altered
@@ -1208,13 +1256,15 @@ fn check_pczt(pczt_bytes: &[u8], policy: &Policy) -> Result<Checked> {
     }
 
     let expiry_height = *pczt.global().expiry_height();
-    let signer = pczt::roles::signer::Signer::new(pczt)
+    let sighash = pczt::roles::signer::Signer::new(pczt, policy.network)
+        .and_then(|s| s.shielded_sighash())
         .map_err(|e| eyre!("cannot derive sighash: {e:?}"))?;
     Ok(Checked {
         outputs: outs,
         fee,
         actions,
-        sighash: hex::encode(signer.shielded_sighash()),
+        consensus_branch_id: format!("{branch_id:08x}"),
+        sighash: hex::encode(sighash),
         alphas,
         expiry_height,
     })
@@ -1235,6 +1285,7 @@ fn policy_with(
     exact: &[String],
     change: Option<ChangePolicy>,
 ) -> Result<Policy> {
+    let network = address_network(to)?;
     let to = orchard_receiver(to)?;
     let mut parsed: Vec<([u8; 43], u64)> = Vec::new();
     for e in exact {
@@ -1264,7 +1315,15 @@ fn policy_with(
             }
         }
     }
-    Ok(Policy { to, min, max, memo: memo.map(text_memo).transpose()?, exact: parsed, change })
+    Ok(Policy {
+        network,
+        to,
+        min,
+        max,
+        memo: memo.map(text_memo).transpose()?,
+        exact: parsed,
+        change,
+    })
 }
 
 /// The change part of the policy from the CLI flags.
@@ -1457,6 +1516,19 @@ fn main() -> Result<()> {
             let share = sign_share(&pkg, &n, &k.key_package, randomizer(&r)?, &expected)?;
             write_json(&out, &Share { identifier: k.identifier, share })?;
             println!("{} signed message {}", k.party, hex::encode(pkg.message()));
+        }
+        Cmd::PcztInfo { pczt } => {
+            let bytes = fs::read(&pczt).wrap_err_with(|| format!("reading {}", pczt.display()))?;
+            let p = pczt::Pczt::parse(&bytes).map_err(|e| eyre!("cannot parse PCZT: {e:?}"))?;
+            let g = p.global();
+            println!(
+                "{}",
+                serde_json::json!({
+                    "tx_version": g.tx_version(),
+                    "consensus_branch_id": format!("{:08x}", g.consensus_branch_id()),
+                    "expiry_height": g.expiry_height(),
+                })
+            );
         }
         Cmd::Outputs {
             pczt,
@@ -1687,9 +1759,11 @@ mod tests {
         min: u64,
         memo: &'static str,
         sighash: &'static str,
+        fee: u64,
+        branch: &'static str,
     }
-    const REAL: [Real; 3] = [
-        Real { name: "regtest release", bytes: FIXTURE, to: PAYEE, min: 99_980_000, memo: MEMO, sighash: SIGHASH },
+    const REAL: [Real; 4] = [
+        Real { name: "regtest release", bytes: FIXTURE, to: PAYEE, min: 99_980_000, memo: MEMO, sighash: SIGHASH, fee: 10_000, branch: "37a5165b" },
         Real {
             name: "testnet release",
             bytes: include_bytes!("../tests/fixtures/testnet-release.proven.pczt"),
@@ -1697,6 +1771,8 @@ mod tests {
             min: 4_980_000,
             memo: "zescrow release A-mvvl31wk",
             sighash: "f9405b367d64ef6377bf3caa47e1fa0e22ae474f1177a013266f45cb896d2fa2",
+            fee: 10_000,
+            branch: "77190ad9",
         },
         Real {
             name: "mainnet verdict refund",
@@ -1705,6 +1781,20 @@ mod tests {
             min: 1_980_000,
             memo: "zescrow verdict 9132705bc154edf621ad0c7e8b2bbbfb",
             sighash: "f2d5fc610cd5e6e92b5e9bdc75b7adf19702028d2e3a0df388b6f3ad85784050",
+            fee: 10_000,
+            branch: "77190ad9",
+        },
+        // Mined on testnet at height 4,768,937, after NU8: tx b9179a46…5db5 (its txid is this
+        // sighash byte-reversed). Same V6 format, NU8 branch id, 1,000 zat per action.
+        Real {
+            name: "testnet NU8 verdict refund",
+            bytes: include_bytes!("../tests/fixtures/testnet-nu8-refund.proven.pczt"),
+            to: "utest1zp4373naexyut5gppxx4cyw09mh8876qhq6cyn0rnemy85s68rddcqrnht7lyvlyxz7gc9vk8cvp0zl4gh0g9su80swr8yfepgcr9j90",
+            min: 9_980_000,
+            memo: "zescrow verdict 6e47718d32b10394b0f560b92b8c989a",
+            sighash: "b55db076e609d5543af84a5aebea79808d4090be9bc1f1fc98452f7f469a17b9",
+            fee: 2_000,
+            branch: "42e13092",
         },
     ];
     /// Testnet run B: the payout the demo builds to show the arbiter refusing it. It pays the
@@ -1735,6 +1825,7 @@ mod tests {
     fn redact(f: impl FnOnce(&mut pczt::roles::redactor::orchard::ActionRedactor<'_>)) -> Vec<u8> {
         let p = pczt::Pczt::parse(FIXTURE).unwrap();
         pczt::roles::redactor::Redactor::new(p)
+            .unwrap()
             .redact_ironwood_with(|mut r| r.redact_action(1, |mut a| f(&mut a)))
             .finish()
             .serialize()
@@ -1758,11 +1849,12 @@ mod tests {
             let c = check_pczt(r.bytes, &pol(r.to, r.min, Some(r.memo)))
                 .unwrap_or_else(|e| panic!("{}: {e}", r.name));
             assert_eq!(c.sighash, r.sighash, "{}", r.name);
-            assert_eq!((c.fee, c.actions), (10_000, 2), "{}", r.name);
+            assert_eq!((c.fee, c.actions), (r.fee, 2), "{}", r.name);
+            assert_eq!(c.consensus_branch_id, r.branch, "{}", r.name);
             let paid: Vec<_> = c.outputs.iter().filter(|o| o.to_expected).collect();
             assert_eq!(paid.len(), 1, "{}", r.name);
             assert_eq!(paid[0].memo.as_deref(), Some(r.memo), "{}", r.name);
-            assert_eq!(paid[0].value, r.min + 10_000, "{}", r.name);
+            assert_eq!(paid[0].value, r.min + 20_000 - r.fee, "{}", r.name);
         }
     }
 
@@ -1811,6 +1903,7 @@ mod tests {
         let p = pczt::Pczt::parse(FIXTURE).unwrap();
         let mut ct = Vec::new();
         pczt::roles::verifier::Verifier::new(p)
+            .unwrap()
             .with_ironwood::<String, _>(|b| {
                 ct = b.actions()[1].output().encrypted_note().enc_ciphertext.0.to_vec();
                 Ok(())
@@ -1886,34 +1979,52 @@ mod tests {
 
     #[test]
     fn fee_rule_is_exactly_zip317() {
-        assert_eq!(fee_rule(&[stats(2, 1, 1, 10_000)]).unwrap(), 10_000);
-        assert_eq!(fee_rule(&[stats(3, 2, 1, 15_000)]).unwrap(), 15_000);
-        assert!(fee_rule(&[stats(2, 1, 1, 10_001)])
+        assert_eq!(fee_rule(&[stats(2, 1, 1, 10_000)], 5_000).unwrap(), 10_000);
+        assert_eq!(fee_rule(&[stats(3, 2, 1, 15_000)], 5_000).unwrap(), 15_000);
+        assert!(fee_rule(&[stats(2, 1, 1, 10_001)], 5_000)
             .unwrap_err()
             .to_string()
             .contains("not the ZIP 317"));
-        assert!(fee_rule(&[stats(2, 1, 1, 9_999)])
+        assert!(fee_rule(&[stats(2, 1, 1, 9_999)], 5_000)
             .unwrap_err()
             .to_string()
             .contains("not the ZIP 317"));
-        assert!(fee_rule(&[stats(2, 1, 1, -10_000)])
+        assert!(fee_rule(&[stats(2, 1, 1, -10_000)], 5_000)
             .unwrap_err()
             .to_string()
             .contains("instead of paying a fee"));
         // Padding actions to justify a higher fee.
-        assert!(fee_rule(&[stats(4, 1, 1, 20_000)])
+        assert!(fee_rule(&[stats(4, 1, 1, 20_000)], 5_000)
             .unwrap_err()
             .to_string()
             .contains("4 actions where 2 are enough"));
     }
 
     #[test]
-    fn user_address_label_is_ignored() {
+    fn marginal_fee_follows_the_consensus_branch() {
+        for (branch, want) in
+            [(0x37a5_165b, 5_000), (0x7719_0ad9, 5_000), (0x42e1_3092, 1_000), (0xdead_beef, 5_000)]
+        {
+            assert_eq!(marginal_fee(branch), want, "{branch:08x}");
+        }
+        let nu8 = marginal_fee(0x42e1_3092);
+        assert_eq!(fee_rule(&[stats(2, 1, 1, 2_000)], nu8).unwrap(), 2_000);
+        assert_eq!(fee_rule(&[stats(3, 1, 2, 3_000)], nu8).unwrap(), 3_000);
+        // The pre-NU8 fee is refused on NU8, as an overpaid fee is anywhere.
+        assert!(fee_rule(&[stats(2, 1, 1, 10_000)], nu8)
+            .unwrap_err()
+            .to_string()
+            .contains("not the ZIP 317 conventional fee of 2000"));
+    }
+
+    #[test]
+    fn user_address_label_never_counts_as_payment() {
         let honest = check_pczt(FIXTURE, &any()).unwrap().outputs;
         let attacker = other_ua(&honest);
         // Relabel the paid output as going to `attacker`; the committed recipient is still PAYEE.
         let p = pczt::Pczt::parse(FIXTURE).unwrap();
         let relabeled = pczt::roles::updater::Updater::new(p)
+            .unwrap()
             .update_ironwood_with(|mut u| {
                 u.update_action_with(1, |mut a| {
                     a.set_output_user_address(attacker.clone());
@@ -1926,8 +2037,9 @@ mod tests {
             .unwrap();
         let err = check_pczt(&relabeled, &pol(&attacker, 1, None)).unwrap_err().to_string();
         assert!(err.contains("pays 0 zat"), "label must not count as payment: {err}");
-        let outs = check_pczt(&relabeled, &pol(PAYEE, PAID, None)).unwrap().outputs;
-        assert!(outs.iter().any(|o| o.to_expected && o.value == PAID));
+        // Paid to the right address but labelled as another one: pczt's Signer role refuses it.
+        let err = check_pczt(&relabeled, &pol(PAYEE, PAID, None)).unwrap_err().to_string();
+        assert!(err.contains("UserAddress"), "{err}");
     }
 
     #[test]

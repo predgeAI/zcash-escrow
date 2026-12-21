@@ -418,8 +418,9 @@ const stageSeq = (ss: SignedOrderStage) => ss.instruction.seq;
  * this moment; another signer, who may answer hours later, checks it at the instruction's
  * issued_at, which must be at most SIGNER_MAX_DELAY_S old (the transaction expires sooner anyway).
  */
-/** Most blocks a PCZT's expiry may lie above the signer's own chain tip (zcash-devtool uses 40). */
-export const MAX_EXPIRY_AHEAD = 100;
+/** Most blocks a PCZT's expiry may lie above the signer's own chain tip (zcash-devtool uses 120:
+ * 50 minutes of 25 s blocks, as 40 blocks of 75 s were before NU7). */
+export const MAX_EXPIRY_AHEAD = 200;
 
 /** The signer's own chain tip: from its view-only wallet (synced via lightwalletd) or typed with --chain-tip. */
 export interface SignerChain { wallet?: string; chainTip?: number }
@@ -557,7 +558,7 @@ export async function buildStage(dir: string, stagePath: string, maxUsdCents: nu
   const { check } = checkStage(o, ss, proven, { maxUsdCents, coordinator: true });
   say(`order ${o.terms.order_id}: built ${proven}`);
   describe(o, ss, check);
-  say("  the transaction expires about 40 blocks (~50 min) after it was built: collect the signature shares before then");
+  say("  the transaction expires about 120 blocks (~50 min) after it was built: collect the signature shares before then");
   return proven;
 }
 

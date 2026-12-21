@@ -10,6 +10,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { MARGINAL_FEE_ZAT } from "./deal.ts";
 import { checkPayout, type Expect } from "./payout-check.ts";
 import {
   ORDER_NETWORK_FEE_BUDGET_ZAT, ORDER_SCHEMA, applyOrderEvent, applyOrderStage, checkOrderStage, newOrder, orderFundingZat, planOrderStage,
@@ -157,7 +158,7 @@ export async function runOrderStage(id: string, stage: OrderStageKind, quote: Si
     const step = "build this stage with the remainder paid to the reserve (an operator address) instead of back to the escrow";
     say(`  try: ${step}`);
     const bad = buildPczt(id, ss, join(jobDir(id), `stage-${ins.seq}-diverted.pczt`),
-      [...ins.payments, { to: o.terms.reserve_address, party: "reserve", zat: ins.change.zat - 5_000, purpose: "surplus" }]);
+      [...ins.payments, { to: o.terms.reserve_address, party: "reserve", zat: ins.change.zat - MARGINAL_FEE_ZAT, purpose: "surplus" }]);
     try {
       checkPayout(bad, signerExpect(o, ss, "policy"), o.terms.group_ak);
       throw new Error("policy co-signer accepted a diverted remainder (unexpected)");

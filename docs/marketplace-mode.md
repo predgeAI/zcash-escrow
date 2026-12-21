@@ -109,9 +109,10 @@ output's ciphertext opened, the payee memo, the ZIP 317 fee, the sighash), the s
   every payout outside marketplace mode). Those payouts still empty the escrow.
 
 The network fee for each stage is fixed in the instruction: ZIP 317 for one spend and the
-stage's outputs plus the change output, 10,000 or 15,000 zat. `zcash-devtool pczt create` always
+stage's outputs plus the change output, 2,000 or 3,000 zat on NU8 (10,000 or 15,000 before it, when
+our builds paid 5,000 zat per action). `zcash-devtool pczt create` always
 adds a change output, which on the last stage has zero value. It comes out of a network fee budget funded with the
-deal (default 45,000 zat for three stages). The last stage empties the escrow and sends the
+deal (default 9,000 zat for three stages; 45,000 before NU8). The last stage empties the escrow and sends the
 unused budget to the reserve. This assumes the escrow holds a single note, which is true when it
 is funded once and each stage leaves one change note (`--target-note-count 1`). A wallet that
 selects other notes produces a different fee or change, and the signers refuse that PCZT.
@@ -203,11 +204,12 @@ reference.
 ## Testnet run (path M)
 
 ```bash
-./scripts/build-deps.sh --testnet   # zcash-devtool with the payment-uri patch, NU7 zcash-sign
+./scripts/build-deps.sh   # zcash-devtool with the payment-uri patch, NU8 zcash-sign
 cd app && npm run testnet -- M
 ```
 
-A $2.00 deal is funded at $40/ZEC: 0.05 TAZ plus a 45,000 zat budget, so 5,045,000 zat. Then:
+The run of 24.11.2026, on NU7 with the old fee (this path has not been re-run on NU8; the fees and
+the change below would differ). A $2.00 deal is funded at $40/ZEC: 0.05 TAZ plus a 45,000 zat budget, so 5,045,000 zat. Then:
 
 1. Seller payout before delivery: refused.
 2. Delivered. Seller stage at $44/ZEC: seller 4,318,181 zat ($1.90), reserve 431,819 (surplus), fee
