@@ -16,7 +16,7 @@ set -euo pipefail
 KIND=${1:?A or B}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 export ZESCROW_NETWORK=main
-MT=${ZESCROW_DEPS:-$ROOT/../predge-zcash-escrow-deps}/mainnet/bin
+MT=${ZESCROW_DEPS:-$ROOT/../predge-zcash-escrow-deps}/mainnet-nu8/bin
 export ZCASH_DEVTOOL=$MT/zcash-devtool ZCASH_SIGN_PCZT=$MT/zcash-sign
 [ "${CONFIRM_MAINNET:-}" = zcash ] || { echo "spends real ZEC: set CONFIRM_MAINNET=zcash"; exit 1; }
 "$ROOT/scripts/verify-mainnet-tools.sh" >/dev/null || { echo "mainnet tools do not verify: run scripts/verify-mainnet-tools.sh"; exit 1; }

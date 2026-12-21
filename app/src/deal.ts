@@ -27,8 +27,13 @@ export const EVENT_SCHEMA = "predge.zescrow.deal-event/1";
 export const STAGE_SCHEMA = "predge.zescrow.verdict/3";
 export const BPS = 10_000;
 
-/** ZIP 317: 5,000 zat per logical action, at least 2 actions. */
-export const zip317Fee = (actions: number) => 5_000 * Math.max(2, actions);
+/**
+ * ZIP 317 marginal fee per logical action on NU8 (revision 2, ZIP 2009). The pre-NU8 builds paid
+ * 5,000; the signers take the figure from the PCZT's consensus branch (`marginal_fee` in zescrow-frost).
+ */
+export const MARGINAL_FEE_ZAT = 1_000;
+/** ZIP 317 conventional fee: at least 2 logical actions. */
+export const zip317Fee = (actions: number) => MARGINAL_FEE_ZAT * Math.max(2, actions);
 /** Network fee budget for the three ordinary stages (each at most 3 actions with one spend). */
 export const DEFAULT_NETWORK_FEE_BUDGET_ZAT = 3 * zip317Fee(3);
 

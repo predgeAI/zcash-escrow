@@ -40,17 +40,17 @@ const stage = (s: OrderState, kind: "preview_payout" | "acceptance_payout" | "re
 
 test("path A: 25% on preview, 75% on acceptance, escrow empty", () => {
   let s = funded();
-  assert.equal(s.escrow_zat, 5_000_000 + 30_000);
+  assert.equal(s.escrow_zat, 5_000_000 + 6_000);
   assert.throws(() => planOrderStage(s, { stage: "preview_payout", quote: q.quote(4_000_000_000) }), /locked/);
   s = ev(s, { type: "preview_delivered", evidence_sha256: H, note: "preview" });
   assert.throws(() => planOrderStage(s, { stage: "acceptance_payout", quote: q.quote(4_000_000_000) }), /locked/);
   const p = stage(s, "preview_payout");
   assert.deepEqual(p.ss.instruction.payments.map((x) => [x.party, x.zat]), [["seller", 1_250_000]]);
-  assert.equal(p.ss.instruction.change?.zat, 5_030_000 - 1_250_000 - 10_000);
+  assert.equal(p.ss.instruction.change?.zat, 5_006_000 - 1_250_000 - 2_000);
   assert.throws(() => checkOrderStage(p.next, p.ss), /replay/);
   s = ev(p.next, { type: "accepted", evidence_sha256: H, note: "ok" });
   const f = stage(s, "acceptance_payout");
-  assert.deepEqual(f.ss.instruction.payments.map((x) => [x.party, x.zat]), [["seller", 3_750_000], ["reserve", 5_000]]);
+  assert.deepEqual(f.ss.instruction.payments.map((x) => [x.party, x.zat]), [["seller", 3_750_000], ["reserve", 1_000]]);
   assert.equal(f.next.status, "closed");
 });
 
@@ -65,7 +65,7 @@ test("path B: preview paid, dispute, arbiter refund, unpaid 75% to the client", 
   s = ev(s, { type: "dispute_resolved", decision: "refund_buyer", reasons: ["x"] }, "arbiter");
   assert.throws(() => planOrderStage(s, { stage: "acceptance_payout", quote: q.quote(4_000_000_000) }), /only the refund/);
   const r = stage(s, "refund");
-  assert.deepEqual(r.ss.instruction.payments.map((x) => [x.party, x.zat]), [["buyer", 3_750_000], ["reserve", 5_000]]);
+  assert.deepEqual(r.ss.instruction.payments.map((x) => [x.party, x.zat]), [["buyer", 3_750_000], ["reserve", 1_000]]);
   assert.equal(r.next.shares.preview, "paid");
   assert.equal(r.next.shares.acceptance, "refunded");
   assert.equal(r.next.status, "closed");
@@ -164,14 +164,14 @@ test("M5: a rejected deposit goes back whole to the client with return_deposit, 
   assert.throws(() => planOrderStage(s, { stage: "return_deposit", quote: q.quote(4_000_000_000), issuer: "policy" }), /takes no quote/);
   const r = signOrderStage(planOrderStage(s, { stage: "return_deposit", issuer: "policy" }), pol);
   assert.equal(r.instruction.quote, null);
-  assert.deepEqual(r.instruction.payments.map((p) => [p.party, p.zat]), [["buyer", 5_030_000]]);
+  assert.deepEqual(r.instruction.payments.map((p) => [p.party, p.zat]), [["buyer", 5_038_000]]);
   assert.equal(checkOrderStage(s, r).to, "u-buyer");
   const done = applyOrderStage(s, r);
   assert.equal(done.status, "closed");
   // Two notes: one more action, a higher fee.
   let s2 = newOrder(t);
   s2 = applyOrderEvent(s2, signOrderEvent(s2, { type: "deposit_rejected", reason: "2 notes", escrow_zat: 100_000, notes: 3 }, "arbiter", arb));
-  assert.equal(planOrderStage(s2, { stage: "return_deposit", issuer: "arbiter" }).network_fee_zat, 15_000);
+  assert.equal(planOrderStage(s2, { stage: "return_deposit", issuer: "arbiter" }).network_fee_zat, 3_000);
   // Not after funding.
   assert.throws(() => applyOrderEvent(funded(), signOrderEvent(funded(), { type: "deposit_rejected", reason: "x", escrow_zat: 1, notes: 1 }, "arbiter", arb)), /instead of funding/);
 });

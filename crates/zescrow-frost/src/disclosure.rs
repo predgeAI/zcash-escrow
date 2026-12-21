@@ -85,7 +85,7 @@ fn h32(s: &str, what: &str) -> Result<[u8; 32]> {
 
 /// Parse a raw transaction (hex, whitespace ignored). Refuses trailing bytes.
 pub fn parse_tx(hex_text: &str) -> Result<Transaction> {
-    use zcash_protocol_v11::consensus::BranchId;
+    use zcash_protocol_v12::consensus::BranchId;
     let clean: String = hex_text.split_whitespace().collect();
     let bytes = hex::decode(clean).map_err(|e| eyre!("transaction file is not hex: {e}"))?;
     let mut cur = std::io::Cursor::new(&bytes[..]);
@@ -381,6 +381,7 @@ fn pczt_notes(bytes: &[u8]) -> Result<BTreeMap<[u8; 32], (&'static str, orchard:
             Ok(())
         };
     Verifier::new(p)
+        .map_err(|e| eyre!("invalid PCZT: {e:?}"))?
         .with_orchard(|b| collect("orchard", b))
         .map_err(|e| eyre!("{e:?}"))?
         .with_ironwood(|b| collect("ironwood", b))

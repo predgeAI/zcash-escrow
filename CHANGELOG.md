@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+### Changed: NU8
+
+NU8 activated on testnet at height 4,726,000 and on mainnet at 3,685,000 with consensus branch id
+`0x42E13092` (ZIP 280). Payouts built with the previous pins (librustzcash `eb38d7a`, NU7 branch id
+`0x77190AD9`) are rejected: a testnet send with them fails with "transaction uses an incorrect
+consensus branch id". The V6 transaction format stays valid, so the PCZT checks and the sighash
+rules are unchanged.
+
+- `zcash-devtool` moved to `8bb1378` and `zcash-sign` (patch `zcash-sign-nu8.patch`) and
+  `zescrow-frost` to the released crates (`pczt` 0.11.0, `orchard` 0.17.0, `zcash_primitives` 0.32.1,
+  `zcash_protocol` 0.12.1). librustzcash is no longer patched. New build directories:
+  `zcash-devtool-nu8`, `frost-tools-nu8`, `mainnet-nu8`. `build-deps.sh` always builds the
+  testnet tools, so `--testnet` is no longer needed. Needs rustc 1.91. The private regtest chain stays
+  on NU6.3 with the previous wallet build: Zaino 0.10.2 cannot answer the new wallet's address queries.
+- Fee rule: the signers require 1,000 zat per action on the NU8 branch (ZIP 317 revision 2, ZIP 2009)
+  instead of 5,000, and still 5,000 for earlier branches. Stage instructions and default network fee
+  budgets follow (milestone order 6,000 zat, marketplace deal 9,000, CrowdStore order 8,000).
+- The new wallet sets the expiry 120 blocks ahead (50 minutes of 25 s blocks). The order signers'
+  limit was 100 blocks above their tip, which would have refused every NU8 payout; it is now 200.
+- `sign-pczt` / `outputs` refuse transaction versions other than 5 and 6 (V7 has an explicit fee,
+  burns and post-quantum outputs that the checks do not read), refuse a PCZT for another network
+  than the payee's address, and refuse an output labelled with another address than it pays. They
+  print the consensus branch id.
+- `zescrow-frost pczt-info` prints a PCZT's version, consensus branch id and expiry.
+  `verify-mainnet-tools.sh --pczt` uses it: V6 no longer tells NU7 from NU8.
+- A wallet directory made with the previous `zcash-devtool` needs `zcash-devtool wallet -w <dir> upgrade`
+  once. The upgrade is one-way: work on a copy.
+- New fixture: the NU8 testnet refund (tx `b9179a46…5db5`).
+
 ### Added
 
 - Disclosure package spec, v1 draft (`docs/disclosure-spec/`): fields, the 11 verification steps,

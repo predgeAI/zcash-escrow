@@ -49,7 +49,7 @@ export interface Terms {
   marketplace_fee?: MarketplaceFee; // absent = no fee, single-output payouts as before
 }
 
-/** ZIP 317 network fee headroom for a payout: 2-3 logical actions x 5,000 zat today, with margin. */
+/** ZIP 317 network fee headroom for a payout: 2-3 logical actions x 1,000 zat on NU8 (5,000 before), with margin. */
 export const FEE_ALLOWANCE_ZAT = 20_000;
 
 export type PayeeParty = "buyer" | "seller" | "marketplace";

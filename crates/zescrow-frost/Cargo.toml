@@ -18,15 +18,16 @@ hex = "0.4"
 rand = "0.8.5"
 clap = { version = "4.5", features = ["derive"] }
 eyre = "0.6"
-# PCZT parsing and Orchard/Ironwood note-commitment checks, on the same librustzcash rev and
-# orchard version that zcash-devtool (scripts/build-deps.sh) builds the PCZTs with.
-pczt = { git = "https://github.com/zcash/librustzcash.git", rev = "eb38d7a373661179dbc083a2fd58b3a6c9b25818", features = ["orchard", "signer"] }
-orchard = { version = "0.16", default-features = false, features = ["std"] }
-# Raw transaction parsing and txid for `verify-disclosure`, from the same librustzcash rev as pczt
-# (no proving code: default features off). Its BranchId type comes from the same rev's zcash_protocol.
-zcash_primitives = { git = "https://github.com/zcash/librustzcash.git", rev = "eb38d7a373661179dbc083a2fd58b3a6c9b25818", default-features = false, features = ["std"] }
-zcash_protocol_v11 = { package = "zcash_protocol", git = "https://github.com/zcash/librustzcash.git", rev = "eb38d7a373661179dbc083a2fd58b3a6c9b25818", default-features = false }
-# Output recovery from the note itself (esk, pk_d), and the alpha encoding; the versions orchard 0.16 uses.
+# PCZT parsing and Orchard/Ironwood note-commitment checks: the same released librustzcash and
+# orchard crates that zcash-devtool (scripts/build-deps.sh) builds the PCZTs with. pczt 0.11 and
+# zcash_protocol 0.12.1 are the first releases that know NU8 (consensus branch id 0x42E13092).
+pczt = { version = "0.11", features = ["orchard", "signer"] }
+orchard = { version = "0.17", default-features = false, features = ["std"] }
+# Raw transaction parsing and txid for `verify-disclosure` (no proving code: default features off).
+zcash_primitives = { version = "0.32.1", default-features = false, features = ["std"] }
+# The NU8-aware BranchId and NetworkType that pczt and zcash_primitives take.
+zcash_protocol_v12 = { package = "zcash_protocol", version = "0.12.1", default-features = false }
+# Output recovery from the note itself (esk, pk_d), and the alpha encoding; the versions orchard 0.17 uses.
 zcash_note_encryption = "0.5.1"
 ff = { version = "0.14", default-features = false }
 # DKG round-2 packages go to each party encrypted to its own X25519 key (age format, no plugins).

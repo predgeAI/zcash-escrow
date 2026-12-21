@@ -2,19 +2,19 @@
 # Self-check of the mainnet tools built by scripts/build-mainnet-tools.sh. It does not trust the
 # build log; it checks what is on disk now:
 #   1. the binaries are the ones the build recorded (sha256 against BUILD-INFO.txt);
-#   2. each source tree is at its pinned commit with exactly the patches from patches/ applied,
-#      and librustzcash has MainNetwork NU7 at 3,543,405;
-#   3. both lockfiles take every librustzcash crate from that patched checkout, none from git;
+#   2. each source tree is at its pinned commit with exactly the patches from patches/ applied;
+#   3. both lockfiles take zcash_protocol from crates.io at 0.12.1 with the pinned checksum: that
+#      release has MainNetwork NU8 at 3,685,000 with consensus branch id 0x42E13092;
 #   4. the binaries run: zcash-devtool has `pczt create --payment-uri`, zcash-sign has `sign`;
 #   5. with --pczt FILE (a PCZT that this zcash-devtool built on mainnet, e.g. stage-1.proven.pczt):
-#      it is a V6 (NU7) transaction. A build without the mainnet height gives V5 (NU6.3).
+#      it commits to the NU8 consensus branch id. Needs crates/zescrow-frost built.
 #
 #   scripts/verify-mainnet-tools.sh [--pczt FILE]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEPS="${ZESCROW_DEPS:-$ROOT/../predge-zcash-escrow-deps}"
 mkdir -p "$DEPS"; DEPS="$(cd "$DEPS" && pwd)"
-OUT="$DEPS/mainnet"
+OUT="$DEPS/mainnet-nu8"
 P="$ROOT/patches"
 DT="${ZCASH_DEVTOOL:-$OUT/bin/zcash-devtool}"
 ZS="${ZCASH_SIGN_PCZT:-$OUT/bin/zcash-sign}"
@@ -59,37 +59,33 @@ tree() { # <dir> <pinned> <patch>…
   rm -rf "$tmp"
   ok "$name at ${rev:0:12} + $(echo "$@" | sed 's/\.patch//g')"
 }
-tree librustzcash eb38d7a373661179dbc083a2fd58b3a6c9b25818 librustzcash-mainnet-nu7-height.patch
-tree zcash-devtool 0b3436bb8d235c67cd36b800cb45a7b1b489c415 zcash-devtool-payment-uri.patch zcash-devtool-mainnet-librustzcash.patch
-tree frost-tools 53df99c2bd61f7cb60a0d1f634822a76be3799cf zcash-sign-nu7.patch frost-tools-mainnet-librustzcash.patch
-if grep -q 'NetworkUpgrade::Nu7 => Some(BlockHeight(3_543_405))' "$OUT/librustzcash/components/zcash_protocol/src/consensus.rs"; then
-  ok "librustzcash MainNetwork NU7 activation height 3,543,405"
-else
-  bad "librustzcash has no mainnet NU7 height"
-fi
-for d in librustzcash zcash-devtool frost-tools; do
+tree zcash-devtool 8bb1378341765f2f0c88499a0b35581f24c905c1 zcash-devtool-payment-uri.patch
+tree frost-tools 53df99c2bd61f7cb60a0d1f634822a76be3799cf zcash-sign-nu8.patch
+for d in zcash-devtool frost-tools; do
   [ "$(info "$d")" = "$(git -C "$OUT/$d" rev-parse HEAD)" ] || bad "$d commit differs from BUILD-INFO.txt"
 done
 
-# 3. Lockfiles: every librustzcash crate from ../librustzcash (path deps have no `source`).
+# 3. Lockfiles: one zcash_protocol, the 0.12.1 release (cargo --locked checks the checksum), and no
+#    librustzcash crate from git.
+PROTOCOL=2ac8b7e3a46e90f13bb984e2ab5c450cd3943b4d3d7c280b0e766b69e721b77b
 for d in zcash-devtool frost-tools; do
+  got=$(awk 'BEGIN { RS = "" } /name = "zcash_protocol"/ { match($0, /checksum = "[0-9a-f]*"/); print substr($0, RSTART + 12, RLENGTH - 13) }' "$OUT/$d/Cargo.lock")
   n=$(grep -c 'source = "git+https://github.com/zcash/librustzcash' "$OUT/$d/Cargo.lock" || true)
-  # zcash_protocol (where the NU7 height lives) must be there as a path package (no `source`).
-  m=$(awk 'BEGIN { RS = "" } /name = "zcash_protocol"/ && !/source = / { c++ } END { print c + 0 }' "$OUT/$d/Cargo.lock")
-  if [ "$n" = 0 ] && [ "$m" -ge 1 ]; then ok "$d: librustzcash crates come from the patched checkout"; else bad "$d: $n librustzcash crates from git"; fi
+  if [ "$got" = "$PROTOCOL" ] && [ "$n" = 0 ]; then ok "$d: zcash_protocol 0.12.1 from crates.io (mainnet NU8 at 3,685,000)"
+  else bad "$d: zcash_protocol checksum '$(echo $got)', $n librustzcash crates from git"; fi
 done
 
 # 4. The binaries run.
 if "$DT" pczt create --help 2>&1 | grep -q -- '--payment-uri'; then ok "zcash-devtool pczt create --payment-uri"; else bad "zcash-devtool has no --payment-uri"; fi
 if "$ZS" sign --help 2>&1 | grep -qi 'pczt\|input'; then ok "zcash-sign sign runs"; else bad "zcash-sign sign --help failed"; fi
 
-# 5. A PCZT built on mainnet with this zcash-devtool. `pczt inspect` does not print the branch id,
-#    but it prints the transaction version: V6 (Ironwood) exists only from NU7 on; a build without
-#    the mainnet NU7 height makes V5 (NU6.3) transactions.
+# 5. A PCZT built on mainnet with this zcash-devtool. The transaction version does not tell NU7 from
+#    NU8 (both use V6 here), so read the consensus branch id itself.
 if [ -n "$PCZT" ]; then
-  version=$("$DT" pczt inspect "$PCZT" 2>&1 | sed -n 's/^Version: //p' | head -1 || true)
-  if [ "$version" = V6 ]; then ok "PCZT $(basename "$PCZT"): transaction version V6 (NU7)"
-  else bad "PCZT $(basename "$PCZT"): transaction version '${version:-none}', expected V6 (NU7)"; fi
+  ZF="${ZESCROW_FROST:-$ROOT/crates/zescrow-frost/target/release/zescrow-frost}"
+  branch=$("$ZF" pczt-info --pczt "$PCZT" 2>/dev/null | sed -n 's/.*"consensus_branch_id":"\([0-9a-f]*\)".*/\1/p' || true)
+  if [ "$branch" = 42e13092 ]; then ok "PCZT $(basename "$PCZT"): consensus branch id 42e13092 (NU8)"
+  else bad "PCZT $(basename "$PCZT"): consensus branch id '${branch:-unreadable}', expected 42e13092 (NU8)"; fi
 fi
 
 if [ "$fails" -gt 0 ]; then echo "== $fails check(s) failed"; exit 1; fi

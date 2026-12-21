@@ -1,10 +1,18 @@
 # Shielded 2-of-3 escrow for P2P commerce on Zcash
 
-> **Status, 8 Dec 2026.** The basic demo below uses a trusted dealer and a stub relay and is
-> testnet only. Milestone orders (`zescrow order`, DKG keys, signing on separate machines) also
-> run on mainnet: one internal rehearsal on 1 Dec 2026, every role played by Predge and every
+> **Status, 21 Dec 2026.** The basic demo below uses a trusted dealer and a stub relay and is
+> testnet only. Milestone orders (`zescrow order`, DKG keys, signing on separate machines)
+> ran on mainnet before NU8: one internal rehearsal on 1 Dec 2026, every role played by Predge and every
 > payee our own wallet (txids in [Mainnet](#mainnet) and the milestone section). No merchant
 > order has run on mainnet yet. Not audited; mainnet orders are capped at $200.
+
+> **NU8, 21 Dec 2026.** Zcash activated NU8 on testnet at height 4,726,000 and on mainnet at
+> 3,685,000 (consensus branch id `0x42E13092`). Payouts built with this repo's earlier NU7 pins
+> have been rejected since then: we saw testnet refuse one, and mainnet applies the same consensus rule. The current
+> pins work on public testnet: release, dispute
+> refund, the arbiter's refusal and a three-party milestone order ran on 21 Dec 2026
+> ([NU8 runs](#nu8-runs-public-testnet)). **Mainnet on NU8 is not proven:** the tools build and pass
+> their offline checks, but no mainnet transaction has been made with them.
 
 A buyer pays into a shielded address that nobody controls alone. The buyer, the seller and a
 neutral arbiter each hold one FROST share of that address's spend key. Any two can pay out:
@@ -22,9 +30,8 @@ chain can tell it is an escrow, who the parties are, or that there was a dispute
 The arbiter in this repo is Predge. The protocol does not depend on that: the parties can
 choose any arbiter that runs the same verdict-and-co-sign service.
 
-Status: working MVP on a private regtest chain and on the public Zcash testnet (three payments
-and the arbiter's refusal, run on testnet on 31.10.2026), plus an internal mainnet rehearsal of
-milestone orders on 1 Dec 2026. **Not audited. Do not use the trusted-dealer demo with real funds.**
+Status: working MVP on a private regtest chain (NU6.3) and on the public Zcash testnet (NU8), plus an
+internal mainnet rehearsal of milestone orders on 1 Dec 2026, on NU7. **Not audited. Do not use the trusted-dealer demo with real funds.**
 
 ## What works today (verified by running it)
 
@@ -39,7 +46,36 @@ accepted by Zebra and mined.
 | B'. Arbiter asked to pay the loser instead | arbiter alone checks | **refused**: "PCZT pays 0 zat to the agreed address" |
 | C. Dispute, delivery proven | seller + arbiter | seller paid 2.9999 ZEC, tx `a8543ad2…31f5` |
 
-The full run takes about 3.5 minutes on an M-series Mac. Proving takes about 3 s per payment.
+The same three paths and the refusal passed again on 21.12.2026 with the current signer code (this
+chain stops at NU6.3, see "Known limits"). The full run takes about 3.5 minutes on an M-series Mac. Proving takes about 3 s per payment.
+
+### NU8 runs (public testnet)
+
+21 Dec 2026, `npm run testnet -- B A`, `npm run testnet -- AF` and `scripts/op-three-parties.sh B`, via the `zecrocks`
+lightwalletd. All transactions are V6 with consensus branch id `42e13092`, read from the raw bytes of
+the mined transactions:
+
+| Path | Signers | Funding tx (height) | Payment tx (height) | Result |
+|---|---|---|---|---|
+| B. Dispute, nothing delivered | buyer + arbiter | `415a8f6e4ef046a9e92f3fcbd321d93df241d5d26fc30ddb51688b942cfeb989` (4768927) | `b9179a467f2f4598fcf1c19bbe90408d8079eaeb5a4af83a54d509e676b05db5` (4768937) | buyer refunded 0.09998 of 0.1 TAZ |
+| B'. Arbiter asked to pay the seller instead | arbiter alone checks | same escrow as B | (no tx) | **refused**: "PCZT pays 0 zat to the agreed address, expected >= 9980000" |
+| A. Release | buyer + seller | `98a1edfe2f5706249bd600d6136dfd4d2610a7229fde2814117289a3e620ae5d` (4768948) | `5e0d5c673dfce7e5cba8b0aa550e505f5b10655d376022560930530a1ff163af` (4768958) | seller paid 0.04998 of 0.05 TAZ |
+| Milestone order, preview 25% | operator + policy | `b29db5add54d4e81d600390135313d83ec39563efb9c824302ea5f0fcf70e330` (4768960) | `d3046b9b343505a9ea49e492879bd2cb9ac761c06386da3d4fe57556149fc40d` (4768972) | seller 1,250,000 zat, change 3,754,000 back to the escrow |
+| Same order, arbiter decides a refund | **arbiter + policy** | same escrow | `e0422497192f561c71ea9300ab785e3e5dc84b43df2e079c4d32baa7d9b33bcd` (4768979) | client 3,750,000 zat, reserve 1,000; escrow empty |
+| AF. Release with a 2.5% marketplace fee | buyer + seller | `19385abfcdcc0ce0a4264a2faa5db0d6029704c67b835f41c06afa359982b393` (4768991) | `3140f280ebb302ffe40dda1857fe2af218e9244ea424e483e464d5d9833bd52e` (4769003) | seller 4,872,000 zat, marketplace 125,000, fee 3,000; a release without the marketplace output was refused |
+
+**What NU8 changed for this repo.** V5 and V6 transactions stay valid; the new V7 format is optional
+and these signers refuse it. The consensus branch id is part of every sighash, so tools that do not
+know NU8 cannot make a valid payment: the NU7 wallet builds one that testnet rejects with
+"transaction uses an incorrect consensus branch id", and the NU7 `zcash-sign` stops at
+`UnknownConsensusBranchId`. The released NU8 wallet pays 1,000 zat per action (ZIP 317 revision 2)
+instead of 5,000, so the signers' exact-fee check follows the branch id, and its transactions expire
+after 120 blocks instead of 40.
+
+Not re-run on NU8: paths C, M (marketplace mode), CSA/CSB (CrowdStore mode), milestone paths A, C and
+D, and anything on mainnet. Their unit tests pass with the new fee.
+
+### Earlier runs
 
 **Public testnet, 31.10.2026** (`npm run testnet`, NU7, v6 Ironwood transactions via the
 `zecrocks` lightwalletd). Same code, same 2-of-3 FROST signing; every transaction below is
@@ -65,14 +101,14 @@ view-only escrow wallet will spend it, and payments waited from 1 to about 35 bl
 | Verdicts | Ed25519-signed canonical JSON: job id, decision, reasons, evidence hashes, exact payment. Anyone can check it offline (`zescrow verify`). The payment memo carries the verdict hash. |
 | Adjudication | **stub rule** for sealed-listing digital goods (below). Real evidence review plugs in at `adjudicate()`. |
 | Signer transport | **stub**: round messages are JSON files relayed by a local coordinator. Milestone 1 moves this to ZF `frostd`. |
-| Network | regtest (`npm run demo`) and public testnet (`npm run testnet`, see "Testnet"). Testnet signing uses a locally patched `zcash-sign` build, because the pinned one does not know the NU7 branch id. |
+| Network | regtest (`npm run demo`) and public testnet (`npm run testnet`, see "Testnet"). Signing uses a locally patched `zcash-sign` build, because upstream frost-tools does not know the NU8 branch id. Regtest stops at NU6.3. |
 
 ## Run it
 
-Requirements: Docker, rustup (rustc 1.90+), Node 20.
+Requirements: Docker, rustup (rustc 1.91+), Node 20.
 
 ```bash
-./scripts/build-deps.sh        # clones + builds pinned ZF frost-tools, zcash-devtool, this repo's crate
+./scripts/build-deps.sh        # clones + builds pinned ZF frost-tools, zcash-devtool (NU8), this repo's crate
 ./scripts/chain-up.sh --reset  # Zebra 7.0.0 + Zaino 0.10.2 regtest, NU5..NU6.3 active at height 2
 cd app && npm run demo         # the three escrows above
 npm run ui                     # optional: the same flows in a browser at http://127.0.0.1:4747
@@ -181,7 +217,7 @@ winner's output.
 `pczt create` pays one address and sends change back to the wallet. `patches/zcash-devtool-payment-uri.patch`
 (applied by `build-deps.sh` and `build-mainnet-tools.sh`, about 20 lines) lets `pczt create` take a ZIP 321 payment request
 with several payments instead (`--payment-uri`). The app sets the fee output exactly and the
-winner's output to the rest minus the network fee. It tries fees from 10,000 zat upward until
+winner's output to the rest minus the network fee. It tries fees from 2,000 zat upward until
 the wallet accepts one, which is the ZIP 317 conventional fee, so change is zero.
 
 Testnet path `AF` (`npm run testnet -- AF`) runs a release with a 2.5% fee. It also shows the
@@ -279,8 +315,9 @@ steps in its own directory; everything exchanged is a public file.
   coordinator builds the PCZT and one signing package per spend (`order build`, `order package`);
   each signer re-derives the stage from its own copy of the order, checks the PCZT with
   `zescrow-frost sign-pczt` and returns a signature share (`order sign`); the coordinator
-  aggregates, broadcasts and records the stage (`order finish`). A PCZT expires about 40 blocks
-  after it is built, so the second signer has about 30 minutes.
+  aggregates, broadcasts and records the stage (`order finish`). A PCZT expires about 120 blocks
+  (50 minutes) after it is built; a signer refuses one that expires more than 200 blocks above its
+  own chain tip.
 - **Nonces:** commitments are made just in time (`order commit --stage ... --pczt ...`, after the
   signer checked the payout), one per spend. Nonces are written once (mode 0600, `create_new`) in a
   0700 `nonces/` directory and deleted when used. Keep every signer directory out of iCloud
@@ -435,8 +472,8 @@ peer-to-peer messaging, transaction delivery, share backup, and recovery.
   `orchard` is pinned to a fork carrying the FROST constructor (zcash/orchard#475). Both are
   ZF/ECC work in progress, and we will track them rather than fork.
 - Zaino 0.10.2 cannot parse the NU7 consensus branch id (zingolabs/zaino#1655). The regtest
-  chain therefore stops at NU6.3. Testnet already runs NU7; NU7 testing happens there, or
-  against lightwalletd instead of Zaino.
+  chain therefore stops at NU6.3, keeps the older `zcash-devtool` (`0b3436b`; Zaino cannot answer the
+  NU8 wallet's address queries) and says nothing about NU8. NU8 testing happens on testnet.
 - `zcash-devtool init-fvk` writes default regtest heights. The app pins them to the chain's
   heights (`pinHeights`).
 - `zcash-sign` reads signatures from stdin, so the app drives it over a pipe. A
@@ -455,19 +492,21 @@ peer-to-peer messaging, transaction delivery, share backup, and recovery.
   confirmations) and until the payment is mined;
 - the buyer is a pre-funded wallet in `.testnet-buyer/` (seed age-encrypted to
   `.testnet-buyer/identity.age`, both git-ignored). About 0.25 TAZ covers all three escrows.
-- `zcash-sign sign` runs from a second build (`scripts/build-deps.sh --testnet`): the same
-  frost-tools commit with `patches/zcash-sign-nu7.patch`, which moves it to zcash-devtool's
-  librustzcash rev so it knows the testnet NU7 branch id (`0x77190ad9`). The pinned build fails
-  on testnet with `UnknownConsensusBranchId`. Only `sign` works in the patched build; orchard
-  0.16 has no FROST FVK constructor, so `generate` still uses the pinned build.
+- `zcash-devtool` is the build on the NU8 crates (`zcash-devtool-nu8`). A wallet directory made with the
+  previous build needs `zcash-devtool wallet -w <dir> upgrade` once; that is one-way, so copy it first;
+- `zcash-sign sign` runs from a second build (`scripts/build-deps.sh` makes both): the same
+  frost-tools commit with `patches/zcash-sign-nu8.patch`, which moves it to the released
+  librustzcash crates that `zcash-devtool` uses, so it knows the NU8 branch id (`0x42E13092`).
+  Only `sign` works in the patched build; released orchard has no FROST FVK constructor, so
+  `generate` still uses the unpatched build (keys and addresses do not depend on the branch).
 
 ```bash
-./scripts/build-deps.sh --testnet
+./scripts/build-deps.sh
 cd app && npm run testnet          # paths B (with B'), A, C; or: npm run testnet -- B
 ZESCROW_NETWORK=test npx tsx src/cli.ts enforce <job>   # resume a funded job after an error
 ```
 
-Results from 31.10.2026 are in the table under "What works today". In that run the buyer wallet
+Results are in the tables under "What works today". In the 31.10.2026 run (NU7) the buyer wallet
 went from 1.0 TAZ to 0.89945 TAZ, and the seller wallet received 0.0998 TAZ. Fees were 0.00075 TAZ
 in total (ZIP 317: 0.00025 for the first deposit, 0.0001 for each other transaction).
 
@@ -476,6 +515,11 @@ ZF frost-tools PR #593 already showed 2-of-3 FROST spends of Ironwood notes on p
 
 ## Mainnet
 
+> **Not run on NU8.** The mainnet transactions listed in this README were made on NU7, before mainnet
+> activated NU8 at height 3,685,000. The tools below target NU8 mainnet and their branch id and
+> height are checked offline, but nobody has made a mainnet transaction with them. Payouts built
+> with the earlier (NU7) version of this repo carry the old branch id, which is invalid on NU8.
+
 `ZESCROW_NETWORK=main` runs the same three paths on Zcash mainnet with real ZEC, at a fifth of the
 testnet amounts (0.01 + 0.005 + 0.005 ZEC). It is a demonstration of the protocol, not a product:
 key generation is still a trusted dealer and the signer transport is still a local relay.
@@ -483,48 +527,48 @@ key generation is still a trusted dealer and the signer transport is still a loc
 - wallets use `-n main` and the `zecrocks` lightwalletd; state lives in `.state-mainnet/`;
 - the buyer is a pre-funded wallet in `.mainnet-buyer/` (about 0.025 ZEC in the Ironwood pool;
   transparent funds can be moved there with `zcash-devtool wallet shield`);
-- mainnet is already on NU7 (activation height 3,543,405). The pinned librustzcash rev (`eb38d7a`) has no mainnet
-  NU7 height, so transactions built with it get the wrong consensus branch id and are rejected. Build the mainnet
+- mainnet is on NU8 (activation height 3,685,000, consensus branch id `0x42E13092`). Build the mainnet
   `zcash-devtool` and `zcash-sign` with `scripts/build-mainnet-tools.sh` (below) and point the app at them with
   `ZCASH_DEVTOOL=...` and `ZCASH_SIGN_PCZT=...`;
 - the run refuses to start without `CONFIRM_MAINNET=zcash`.
 
 ### Mainnet tools (`scripts/build-mainnet-tools.sh`)
 
-The script fetches three pinned upstream commits by full hash into `../predge-zcash-escrow-deps/mainnet/`, applies
+The script fetches two pinned upstream commits by full hash into `../predge-zcash-escrow-deps/mainnet-nu8/`, applies
 the patches in `patches/`, builds with `--locked` in separate target dirs (niced, at most half the cores), copies
-the two binaries to `mainnet/bin/`, writes `mainnet/bin/BUILD-INFO.txt` (commits, patch and binary sha256, rustc)
+the two binaries to `mainnet-nu8/bin/`, writes `mainnet-nu8/bin/BUILD-INFO.txt` (commits, patch and binary sha256, rustc)
 and runs `scripts/verify-mainnet-tools.sh`.
 
 | Upstream | Commit | Patches |
 |---|---|---|
-| zcash/librustzcash | `eb38d7a373661179dbc083a2fd58b3a6c9b25818` | `librustzcash-mainnet-nu7-height.patch`: `MainNetwork` NU7 at `BlockHeight(3_543_405)` (one line; upstream has the same height from `f53a9b46`) |
-| zcash/zcash-devtool | `0b3436bb8d235c67cd36b800cb45a7b1b489c415` | `zcash-devtool-payment-uri.patch` (`pczt create --payment-uri`, ZIP 321, used by every stage), `zcash-devtool-mainnet-librustzcash.patch` (`[patch.crates-io]` → `../librustzcash`, Cargo.lock to match) |
-| ZcashFoundation/frost-tools | `53df99c2bd61f7cb60a0d1f634822a76be3799cf` | `zcash-sign-nu7.patch` (zcash-sign on librustzcash `eb38d7a`; only `sign` works), `frost-tools-mainnet-librustzcash.patch` (→ `../librustzcash`, the Cargo.lock it was tested with) |
+| zcash/zcash-devtool | `8bb1378341765f2f0c88499a0b35581f24c905c1` | `zcash-devtool-payment-uri.patch` (`pczt create --payment-uri`, ZIP 321, used by every stage) |
+| ZcashFoundation/frost-tools | `53df99c2bd61f7cb60a0d1f634822a76be3799cf` | `zcash-sign-nu8.patch` (zcash-sign on the released NU8 crates, with its Cargo.lock; only `sign` works) |
+
+librustzcash itself is no longer patched: both lockfiles take the crates.io releases (`zcash_protocol` 0.12.1, `pczt`
+0.11.0, `zcash_client_backend` 0.26.0, `orchard` 0.17.0), which have the NU7 and NU8 heights for both networks. The
+patches for the NU7 builds are in the git history up to commit `8211f12`.
 
 ```bash
 ./scripts/build-mainnet-tools.sh            # 10-20 min the first time
 ./scripts/verify-mainnet-tools.sh           # any time later; exit code 0 = OK
-./scripts/verify-mainnet-tools.sh --pczt <d>/stage-1.proven.pczt   # a PCZT built on mainnet must say Nu7
-export ZCASH_DEVTOOL=../predge-zcash-escrow-deps/mainnet/bin/zcash-devtool
-export ZCASH_SIGN_PCZT=../predge-zcash-escrow-deps/mainnet/bin/zcash-sign
+./scripts/verify-mainnet-tools.sh --pczt <d>/stage-1.proven.pczt   # a PCZT built on mainnet must carry 42e13092
+export ZCASH_DEVTOOL=../predge-zcash-escrow-deps/mainnet-nu8/bin/zcash-devtool
+export ZCASH_SIGN_PCZT=../predge-zcash-escrow-deps/mainnet-nu8/bin/zcash-sign
 ```
 
 `verify-mainnet-tools.sh` checks the binaries' sha256 against BUILD-INFO.txt, that each source tree is exactly
-its pinned commit plus `patches/` (rebuilt from git in a scratch dir and compared file by file), the mainnet NU7
-height, that both lockfiles take every librustzcash crate from the patched checkout, that `zcash-devtool` has
-`--payment-uri`, and with `--pczt` that a PCZT built on mainnet carries the NU7 consensus branch. Paths are
-remapped in the binaries, so two builds on the same OS, architecture and rustc can compare hashes; a different
-rustc gives a different hash, which is not an error by itself. Our build: rustc 1.96.1 on macOS.
-
-These replace the binaries built by hand on 13 Nov 2026 (`*-mainnet*` in the deps dir): same commits and the same
-librustzcash change, plus the payment-uri patch the hand build lacked.
+its pinned commit plus `patches/` (rebuilt from git in a scratch dir and compared file by file), that both
+lockfiles take `zcash_protocol` 0.12.1 from crates.io with the pinned checksum (the release with the mainnet NU8
+height), that `zcash-devtool` has `--payment-uri`, and with `--pczt` that a PCZT built on mainnet commits to the NU8
+branch id (`zescrow-frost pczt-info`). Paths are remapped in the binaries, so two builds on the same OS,
+architecture and rustc can compare hashes; a different rustc gives a different hash, which is not an error by
+itself. Our build: rustc 1.96.1 on macOS.
 
 ```bash
 cd app && CONFIRM_MAINNET=zcash npm run mainnet      # or: npm run mainnet -- B
 ```
 
-**Mainnet run, 13 Nov 2026 (path B, dispute refund):** 0.02 ZEC funded into the escrow
+**Mainnet run on NU7, 13 Nov 2026 (path B, dispute refund):** 0.02 ZEC funded into the escrow
 (tx `97dca221d9a2221e1a5b634fb2aca071c8e5494ed98e54a80f7d2cff51ae2d60`, height 3568796); the arbiter refused a payout
 to the seller that its verdict did not name; buyer + arbiter co-signed the refund
 (tx `50407885adf3b688f30d3a2e8d020297f1adb775dc9b5e2be9e6d50c61fcd5f2`, height 3568807).
@@ -610,9 +654,9 @@ app/src/pricelock.ts   signed ZEC/USD quotes, fiat -> zat
 app/src/marketplace.ts marketplace mode on a real escrow: staged payouts with change back to the group (testnet path M)
 docs/marketplace-mode.md  requirements mapping, trust model, formats
 app/src/cli.ts         demo + verify; app/src/server.ts + app/ui: demo UI
-scripts/          build-deps.sh (pinned upstream tools), chain-up.sh, zcash-sign-nu7.patch (testnet signing),
-                  zcash-devtool-payment-uri.patch (multi-output PCZTs for the marketplace fee),
+scripts/          build-deps.sh (pinned upstream tools), chain-up.sh, build-mainnet-tools.sh, verify-mainnet-tools.sh,
                   fetch-raw-tx.sh (raw transaction from any lightwalletd, for verify-disclosure)
+patches/          zcash-sign-nu8.patch (signing on NU8), zcash-devtool-payment-uri.patch (multi-output PCZTs)
 docs/disclosure-example/  a mainnet payout disclosure package, the raw tx and the verifier's output
 ```
 
